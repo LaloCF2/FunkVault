@@ -99,29 +99,6 @@ Abre el **Registro**, copia el error y mándamelo por Telegram con el nombre del
 
 ---
 
-## Para quien quiera compilarla
-
-Se compila sola con GitHub Actions (`.github/workflows/main.yml`), en cada push a `main` o a mano desde **Actions → Compilar APK → Run workflow**. El APK queda en **Artifacts**, y si la llave está configurada, también en **Releases**.
-
-**Stack:** Tauri 2 (Rust + WebView), SvelteKit con Svelte 5.
-
-```
-src/                         interfaz
-src-tauri/src/               Rust: motores, descargas, análisis, extracción, reparar, mods de PC
-android-extra/               plugin de Android (permisos, compartir, botón atrás)
-scripts/patch_android.py     ajustes al proyecto Android que genera Tauri
-```
-
-### Firma (importante)
-Para que las actualizaciones se instalen encima, el APK debe firmarse siempre con la **misma llave**. Se guarda en los secretos del repo (**Settings → Secrets and variables → Actions**):
-
-- `ANDROID_KEYSTORE`: la llave en base64
-- `ANDROID_KEYSTORE_PASSWORD`: su contraseña
-
-**La llave NUNCA se sube al repositorio.** El `.gitignore` ya bloquea `*.jks`, `*.keystore`, `*.p12` y los archivos `ANDROID_KEYSTORE*`. Si por error se llegara a subir, hay que tratarla como robada y crear otra.
-
----
-
 ## Créditos y licencia
 
 - FunkVault es un fork de **[Solar Launcher](https://github.com/Team-SolarEngine/solar-lanucher)** de Team Solar Engine, con ideas de [WeekBox](https://github.com/Crew-Awesome/Weekbox).
