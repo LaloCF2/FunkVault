@@ -8,4 +8,4 @@ export const WEB = {
 };
 
 // Repositorio donde el workflow publica las versiones (Releases).
-export const UPDATE_REPO = "LaloCF2/SolarMods-Apk";
+export const UPDATE_REPO = "LaloCF2/FunkVault";
