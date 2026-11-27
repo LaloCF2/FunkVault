@@ -1,5 +1,6 @@
 MIT License
 
+Copyright (c) 2026 Team Solar
 Copyright (c) 2026 LaloCF
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -19,3 +20,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+Solar Mods (Android) es un fork de Solar Launcher (Team Solar Engine).
+Las modificaciones para Android también se distribuyen bajo la licencia MIT.

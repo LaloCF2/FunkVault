@@ -1,0 +1,11 @@
+node_modules/
+build/
+.svelte-kit/
+src-tauri/target/
+src-tauri/gen/
+*.apk
+*.jks
+*.keystore
+*.p12
+ANDROID_KEYSTORE*
+funkvault-firma*

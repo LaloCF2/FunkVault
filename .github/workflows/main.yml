@@ -1,0 +1,147 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Para publicar la versión en "Releases" (solo cuando hay llave fija guardada).
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v5
+
+      # Si subiste el proyecto como zip (desde el móvil), aquí se descomprime.
+      # Se usa funkvault.zip si existe; si no, solar-mods.zip (versión anterior).
+      - name: Descomprimir el proyecto
+        run: |
+          if [ -f funkvault.zip ]; then
+            rm -rf src src-tauri android-extra scripts
+            unzip -o -q funkvault.zip -d .
+            echo "Proyecto descomprimido desde funkvault.zip"
+          elif [ -f solar-mods.zip ]; then
+            unzip -o -q solar-mods.zip -d .
+            echo "Proyecto descomprimido desde solar-mods.zip"
+          fi
+          echo "Archivos en el repositorio:"
+          ls -la
+          if [ ! -f package.json ]; then
+            echo "::error::No encontré package.json. Sube funkvault.zip a la raíz del repo (con ese nombre exacto)."
+            exit 1
+          fi
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configurar Android SDK y NDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -n "$ANDROID_NDK_LATEST_HOME" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+            NDK="$ANDROID_NDK_LATEST_HOME"
+          else
+            yes | "$SDKM" --install "ndk;27.2.12479018" > /dev/null
+            NDK="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "Usando NDK en $NDK"
+
+      - name: Instalar Node 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Instalar Rust para Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Caché de Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Instalar dependencias
+        run: npm install --no-audit --no-fund
+
+      - name: Generar proyecto Android
+        run: |
+          npx tauri android init --ci
+          python3 scripts/patch_android.py
+
+      # Primero se intenta con soporte .rar (UnRAR en C++). Si falla, se compila sin él.
+      - name: Compilar APK (arm64)
+        run: |
+          if npx tauri android build --apk --target aarch64 --features rar; then
+            echo "RAR_SUPPORT=si" >> "$GITHUB_ENV"
+            echo "Compilado con soporte .rar"
+          else
+            echo "::warning::No se pudo compilar con soporte .rar; se compila sin él."
+            echo "RAR_SUPPORT=no" >> "$GITHUB_ENV"
+            npx tauri android build --apk --target aarch64
+          fi
+
+      - name: Firmar APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          if [ -z "$APK" ]; then echo "No se encontró el APK"; exit 1; fi
+          echo "APK sin firmar: $APK"
+
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.jks
+            PASS="$KEYSTORE_PASS"
+            echo "HAS_KEY=true" >> "$GITHUB_ENV"
+          else
+            echo "Sin llave guardada: se crea una temporal (para actualizar habrá que desinstalar antes)."
+            PASS="funkvault"
+            keytool -genkeypair -keystore release.jks -alias funkvault -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$PASS" -keypass "$PASS" -dname "CN=FunkVault"
+          fi
+
+          "$BT/zipalign" -p -f 4 "$APK" aligned.apk
+          "$BT/apksigner" sign --ks release.jks --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
+            --out FunkVault-arm64.apk aligned.apk
+          "$BT/apksigner" verify FunkVault-arm64.apk
+          ls -lh FunkVault-arm64.apk
+
+      - name: Subir APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: FunkVault-APK
+          path: FunkVault-arm64.apk
+          if-no-files-found: error
+
+      # Con llave fija, cada versión nueva se publica en Releases.
+      # La app revisa ahí si hay actualización (Ajustes > Buscar actualizaciones).
+      - name: Publicar en Releases
+        if: env.HAS_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          FILE="FunkVault-v$VER.apk"
+          cp FunkVault-arm64.apk "$FILE"
+          NOTES="FunkVault v$VER para Android (arm64). Soporte .rar: $RAR_SUPPORT."
+          if gh release view "v$VER" > /dev/null 2>&1; then
+            gh release upload "v$VER" "$FILE" --clobber
+          else
+            gh release create "v$VER" "$FILE" --title "FunkVault v$VER" --notes "$NOTES"
+          fi

@@ -1,0 +1,88 @@
+//! FunkVault: gestor de mods de FNF para Android.
+//! Fork de Solar Launcher (Team Solar Engine, licencia MIT).
+
+mod analysis;
+mod archive;
+mod engines;
+mod library;
+mod logs;
+mod modslist;
+mod net;
+mod pcport;
+mod repair;
+mod storage;
+mod tools;
+mod util;
+
+use tauri::Manager;
+
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn rar_supported() -> bool {
+    cfg!(feature = "rar")
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(storage::init())
+        .setup(|app| {
+            if let Ok(dir) = app.path().app_data_dir() {
+                logs::init(dir);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_version,
+            storage::storage_status,
+            storage::request_storage_access,
+            storage::list_apps,
+            storage::launch_app,
+            storage::take_pending_import,
+            storage::native_call,
+            engines::scan_engines,
+            engines::list_mods,
+            engines::toggle_mod,
+            engines::delete_mod,
+            engines::rename_mod,
+            engines::move_mod_priority,
+            engines::transfer_mod,
+            engines::set_mod_meta,
+            engines::detect_mod,
+            archive::analyze_archive,
+            archive::install_mod,
+            archive::delete_temp,
+            archive::extract_all,
+            archive::extract_entry,
+            library::list_downloads,
+            library::delete_download,
+            library::rename_download,
+            library::export_mod,
+            net::http_text,
+            net::download_file,
+            net::cancel_download,
+            logs::log_line,
+            logs::get_logs,
+            logs::clear_logs,
+            tools::fv_read_text,
+            tools::fv_write_text,
+            tools::mods_usage,
+            tools::apply_profile,
+            tools::backup_engine,
+            tools::backup_info,
+            tools::restore_backup,
+            tools::audit_mod,
+            rar_supported,
+            pcport::pc_scan,
+            pcport::pc_convert,
+            pcport::read_entry_b64,
+            pcport::write_pack_png,
+            repair::check_mod,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error al iniciar FunkVault");
+}

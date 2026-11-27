@@ -1,0 +1,42 @@
+[package]
+name = "funkvault"
+version = "0.5.0"
+description = "FunkVault: gestor de mods de FNF para Android (fork de Solar Launcher)"
+authors = ["lalo_cf", "Team Solar Engine (proyecto original)"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+# Tauri en Android carga la app como librería; el nombre debe terminar en _lib.
+name = "funkvault_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+# Soporte .rar (usa la librería oficial UnRAR en C++). El workflow lo intenta activar;
+# si no compila, la app se compila sin él.
+rar = ["dep:unrar"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Descargas con TLS en Rust puro (no necesita OpenSSL en Android).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Solo ZIP con deflate (lo que usan casi todos los mods).
+zip = { version = "8", default-features = false, features = ["deflate", "deflate64"] }
+# .7z en Rust puro.
+sevenz-rust = "0.6"
+# .rar (opcional, ver [features]).
+unrar = { version = "0.5", optional = true }
+
+[profile.release]
+# Reduce el tamaño del APK.
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
