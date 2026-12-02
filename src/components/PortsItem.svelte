@@ -6,7 +6,10 @@
   import { api, errorText, engineStyle, formatCount } from "../lib/api.js";
   import { toast } from "../lib/store.svelte.js";
   import { findItem, loadCatalog, linkAction, hostLabel, shareId, KINDS, GAMA, LANGS } from "../lib/lalocf.js";
-  import { downloadLink } from "../lib/downloads.svelte.js";
+  import { downloadLink, jobFor } from "../lib/downloads.svelte.js";
+  import { isFav, toggleFav } from "../lib/favorites.svelte.js";
+  import Loader from "./Loader.svelte";
+  import DownloadAnim from "./DownloadAnim.svelte";
   import { WEB } from "../lib/config.js";
 
   let { id, onClose } = $props();
@@ -59,7 +62,7 @@
       return;
     }
     busy[i] = "busy";
-    const ok = await downloadLink(d.link, item.title);
+    const ok = await downloadLink(d.link, item.title, { type: "ports", id: item.id, title: item.title, stamp: portsStamp(item) });
     busy[i] = ok ? "ok" : "";
   }
 
@@ -73,10 +76,23 @@
     }
   }
 
+  /** Huella de la versión de la ficha (cambia cuando LaloCF la actualiza). */
+  function portsStamp(it) {
+    return [it.version, it.updated || 0, it.downloads.map((d) => d.link).join(",")].join("|");
+  }
+
   const actionIcon = { download: "download", browser: "external", item: "chevron", github: "chevron" };
 </script>
 
 <Panel {onClose} title={item?.title || "LaloCF Ports"} subtitle={item ? KINDS[item.kind]?.label.replace(/s$/, "") : ""}>
+  {#snippet actions()}
+    {#if item}
+      {@const fav = isFav("ports", item.id)}
+      <button class="fav-btn" class:on={fav} onclick={() => toggleFav({ source: "ports", id: item.id, title: item.title, img: item.img, sub: item.engine || KINDS[item.kind]?.label })} aria-label={fav ? "Quitar de favoritos" : "Guardar en favoritos"}>
+        <Icon name={fav ? "heartFill" : "heart"} size={21} />
+      </button>
+    {/if}
+  {/snippet}
   {#if error}
     <div class="error">{error} <button onclick={load}>Reintentar</button></div>
   {:else if !item}
@@ -111,14 +127,16 @@
     <div class="files">
       {#each item.downloads as d, i}
         {@const action = linkAction(d.link)}
+        {@const running = busy[i] === "ok" ? jobFor(item.title) : null}
         <button class="file rise" style="--d:{110 + i * 45}ms" onclick={() => get(d, i)} disabled={busy[i] === "busy"}>
           <span class="host">{hostLabel(d.link)}</span>
           <span class="file-info">
             <b>{d.name}</b>
             <small>{action === "download" ? "Se descarga dentro de FunkVault" : action === "item" ? "Abrir en FunkVault" : action === "github" ? "Ver versiones de GitHub en FunkVault" : "Se abre en el navegador"}</small>
           </span>
-          <span class="dl" class:ext={action !== "download" && action !== "github"} class:ok={busy[i] === "ok"}>
-            {#if busy[i] === "busy"}<span class="mini-spin"></span>
+          <span class="dl" class:ext={action !== "download" && action !== "github"} class:ok={busy[i] === "ok" && !running}>
+            {#if running}<DownloadAnim size={21} progress={running.total ? running.done / running.total : null} active={running.status === "running"} />
+            {:else if busy[i] === "busy"}<Loader size={5} />
             {:else if busy[i] === "ok"}<Icon name="check" size={20} stroke={3} />
             {:else}<Icon name={actionIcon[action] || "external"} size={20} stroke={2.4} />{/if}
           </span>
@@ -319,14 +337,22 @@
     color: #0b0912;
   }
 
-  .mini-spin {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    border: 3px solid rgba(0, 0, 0, 0.2);
-    border-top-color: #0b0912;
-    animation: spin 0.8s linear infinite;
+  .fav-btn {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    background: var(--card);
+    border: 1px solid var(--line);
   }
+
+  .fav-btn.on {
+    color: var(--accent-2);
+    border-color: color-mix(in srgb, var(--accent-2) 50%, transparent);
+  }
+
 
   .desc {
     white-space: pre-wrap;

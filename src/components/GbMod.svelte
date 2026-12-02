@@ -5,7 +5,10 @@
   import Icon from "./Icon.svelte";
   import { profile } from "../lib/gamebanana.js";
   import { errorText, formatBytes, formatCount, log } from "../lib/api.js";
-  import { downloadFile } from "../lib/downloads.svelte.js";
+  import { downloadFile, jobFor } from "../lib/downloads.svelte.js";
+  import { isFav, toggleFav } from "../lib/favorites.svelte.js";
+  import Loader from "./Loader.svelte";
+  import DownloadAnim from "./DownloadAnim.svelte";
 
   let { id, onClose } = $props();
 
@@ -42,7 +45,7 @@
 
   async function get(file) {
     queued[file.id] = "busy";
-    const ok = await downloadFile(file, mod.name);
+    const ok = await downloadFile(file, mod.name, { type: "gb", id: mod.id, title: mod.name, stamp: mod.updated || 0 });
     queued[file.id] = ok ? "ok" : "";
   }
 </script>
@@ -52,6 +55,12 @@
     <button class="round" onclick={close} aria-label="Volver">
       <Icon name="back" size={24} stroke={2.2} />
     </button>
+    {#if mod}
+      {@const fav = isFav("gb", mod.id)}
+      <button class="round fav" class:on={fav} onclick={() => toggleFav({ source: "gb", id: mod.id, title: mod.name, img: mod.images[0] || "", sub: mod.author })} aria-label={fav ? "Quitar de favoritos" : "Guardar en favoritos"}>
+        <Icon name={fav ? "heartFill" : "heart"} size={21} />
+      </button>
+    {/if}
   </header>
 
   <div class="scroll">
@@ -81,6 +90,7 @@
       <h3>Archivos <small>· se descargan en segundo plano</small></h3>
       <div class="files">
         {#each mod.files as f, i (f.id)}
+          {@const running = queued[f.id] === "ok" ? jobFor(mod.name) : null}
           <div class="file rise" style="--d:{140 + i * 50}ms">
             <div class="file-info">
               <b>{f.name}</b>
@@ -89,11 +99,13 @@
               </small>
               {#if f.description && !f.external}<p>{f.description}</p>{/if}
             </div>
-            <button class="dl" class:ok={queued[f.id] === "ok"} onclick={() => get(f)} disabled={queued[f.id] === "busy"}>
-              {#if queued[f.id] === "ok"}
+            <button class="dl" class:ok={queued[f.id] === "ok" && !running} class:running onclick={() => get(f)} disabled={queued[f.id] === "busy"}>
+              {#if running}
+                <DownloadAnim size={21} progress={running.total ? running.done / running.total : null} active={running.status === "running"} />
+              {:else if queued[f.id] === "ok"}
                 <Icon name="check" size={20} stroke={3} />
               {:else if queued[f.id] === "busy"}
-                <span class="mini-spin"></span>
+                <Loader size={5} />
               {:else}
                 <Icon name="download" size={20} stroke={2.4} />
               {/if}
@@ -269,14 +281,15 @@
     font-size: 1.2rem;
   }
 
-  .mini-spin {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    border: 3px solid rgba(0, 0, 0, 0.2);
-    border-top-color: #0b0912;
-    animation: spin 0.8s linear infinite;
+  .fav.on {
+    color: var(--accent-2);
+    border-color: color-mix(in srgb, var(--accent-2) 50%, transparent);
   }
+
+  .dl.running {
+    color: var(--accent-3);
+  }
+
 
   .desc {
     white-space: pre-wrap;

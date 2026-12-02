@@ -27,7 +27,11 @@ export function classify(url) {
   }
   if (host.endsWith("gamebanana.com")) return { type: "direct", url };
 
-  if (host.includes("mediafire.com")) return { type: "mediafire", url };
+  if (host.includes("mediafire.com")) {
+    // Los servidores downloadNNNN.mediafire.com ya son el archivo.
+    if (/^download\d*\./.test(host)) return { type: "direct", url };
+    return { type: "mediafire", url: url.replace("://m.mediafire.com", "://www.mediafire.com"), folder: /\/folder\//i.test(u.pathname) };
+  }
 
   if (host.includes("drive.google.com") || host.includes("drive.usercontent.google.com") || host.includes("docs.google.com")) {
     const id = driveId(url);
@@ -90,6 +94,21 @@ export function driveError(html) {
   if (l.includes("accounts.google.com") || l.includes("sign in")) return "El archivo de Drive es privado (pide iniciar sesión).";
   if (l.includes("not found") || l.includes("404")) return "El archivo de Drive ya no existe.";
   return null;
+}
+
+/** Nombre del archivo que viene en el enlace de MediaFire (…/file/<clave>/<nombre.zip>/file). */
+export function mediafireName(url) {
+  const m = String(url).match(/\/file(?:_premium)?\/[^/]+\/([^/?#]+\.[a-z0-9]{2,4})/i);
+  if (!m) return null;
+  let n = m[1];
+  for (let i = 0; i < 2; i++) {
+    try {
+      n = decodeURIComponent(n);
+    } catch {
+      break;
+    }
+  }
+  return n.replace(/\+/g, " ");
 }
 
 /** Busca el enlace real de descarga dentro de la página de MediaFire. */

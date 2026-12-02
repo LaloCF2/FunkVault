@@ -4,7 +4,14 @@
   import { flip } from "svelte/animate";
   import { api, errorText, formatBytes, timeAgo, isTauri } from "../lib/api.js";
   import { app, dirs, toast, saveSettings } from "../lib/store.svelte.js";
-  import { dl, refreshJobs, refreshLibrary, cancelJob, clearFinished, openFromLibrary } from "../lib/downloads.svelte.js";
+  import { dl, refreshJobs, refreshLibrary, cancelJob, clearFinished, openFromLibrary, pauseJob, resumeJob } from "../lib/downloads.svelte.js";
+  import SwipeRow from "./SwipeRow.svelte";
+  import Empty from "./Empty.svelte";
+  import Loader from "./Loader.svelte";
+  import DownloadAnim from "./DownloadAnim.svelte";
+  import { pullRefresh } from "../lib/gestures.js";
+  import { removeFile } from "../lib/trash.js";
+  import { haptic } from "../lib/haptics.js";
   import { installApk } from "../lib/importer.svelte.js";
   import Sheet from "./Sheet.svelte";
   import Icon from "./Icon.svelte";
@@ -20,7 +27,7 @@
   let notifOn = $state(true);
   let extracting = $state("");
 
-  let queue = $derived(dl.jobs.filter((j) => j.status === "queued" || j.status === "running"));
+  let queue = $derived(dl.jobs.filter((j) => j.status === "queued" || j.status === "running" || j.status === "paused"));
   let finishedJobs = $derived(dl.jobs.filter((j) => j.status === "error" || j.status === "cancelled"));
 
   const kindIcon = { zip: "box", "7z": "archive", rar: "archive", apk: "android", folder: "folder", other: "file" };
@@ -48,6 +55,14 @@
   async function enableNotif() {
     await api.native("requestNotifications").catch(() => {});
     setTimeout(checkNotif, 1500);
+  }
+
+  function eta(j) {
+    if (!j.speed || !j.total || j.done >= j.total) return "";
+    const s = Math.round((j.total - j.done) / j.speed);
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.round(s / 60)} min`;
+    return `${(s / 3600).toFixed(1)} h`;
   }
 
   function pct(j) {
@@ -99,13 +114,25 @@
     }
   }
 
+  function askDelete(item) {
+    selected = null;
+    // Con papelera se puede deshacer; sin ella se pregunta antes.
+    if (!app.settings.useTrash && app.settings.confirmDelete) confirmDelete = item;
+    else {
+      confirmDelete = item;
+      doDelete();
+    }
+  }
+
   async function doDelete() {
     const item = confirmDelete;
     confirmDelete = null;
+    if (!item) return;
     try {
-      await api.deleteDownload(item.path);
-      dl.library = dl.library.filter((i) => i.path !== item.path);
-      toast(`Borrado: ${item.name}`);
+      await removeFile(item, {
+        after: () => (dl.library = dl.library.filter((i) => i.path !== item.path)),
+        undone: () => refreshLibrary(),
+      });
     } catch (e) {
       toast(errorText(e), "error");
     }
@@ -119,7 +146,7 @@
   let totalSize = $derived(dl.library.reduce((n, i) => n + (i.size || 0), 0));
 </script>
 
-<main>
+<main use:pullRefresh={{ onRefresh: async () => { refreshJobs(); await refreshLibrary(); } }}>
   <header class="rise">
     <h1>Descargas</h1>
     <p>Se descargan de una en una, en segundo plano. Los archivos quedan guardados en <b>FunkVault/Descargas</b>.</p>
@@ -135,19 +162,36 @@
     <section class="queue">
       <h3>En curso</h3>
       {#each queue as j (j.id)}
-        <div class="job" class:running={j.status === "running"} animate:flip={{ duration: motion(300) }} in:slide={{ duration: motion(250) }} out:slide={{ duration: motion(250) }}>
-          <div class="job-top">
-            <div class="job-info">
-              <b>{j.title}</b>
-              <small>
-                {#if j.status === "queued"}En cola…{:else if j.total}{formatBytes(j.done)} de {formatBytes(j.total)} · {pct(j)}%{:else}{formatBytes(j.done)}{/if}
-              </small>
+        <div animate:flip={{ duration: motion(300) }} in:slide={{ duration: motion(250) }} out:slide={{ duration: motion(250) }}>
+          <SwipeRow left={{ icon: "close", label: "Cancelar", color: "var(--danger)", run: () => cancelJob(j.id), remove: true }}>
+            <div class="job" class:running={j.status === "running"} class:paused={j.status === "paused"}>
+              <div class="job-top">
+                <span class="job-ico">
+                  {#if j.status === "running"}<DownloadAnim size={22} progress={j.total ? j.done / j.total : null} />
+                  {:else if j.status === "paused"}<Icon name="pause" size={20} stroke={2.6} />
+                  {:else}<Loader size={5} />{/if}
+                </span>
+                <div class="job-info">
+                  <b>{j.title}</b>
+                  <small>
+                    {#if j.status === "queued"}En cola…
+                    {:else if j.status === "paused"}En pausa · {formatBytes(j.done)}{j.total ? ` de ${formatBytes(j.total)} · ${pct(j)}%` : ""}
+                    {:else if j.total}{formatBytes(j.done)} de {formatBytes(j.total)} · {pct(j)}%{#if j.speed} · {formatBytes(j.speed)}/s{/if}{#if eta(j)} · faltan {eta(j)}{/if}
+                    {:else}{formatBytes(j.done)}{#if j.speed} · {formatBytes(j.speed)}/s{/if}{/if}
+                  </small>
+                </div>
+                {#if j.status === "running"}
+                  <button class="jbtn" onclick={() => { haptic(); pauseJob(j.id); }} aria-label="Pausar"><Icon name="pause" size={17} stroke={2.6} /></button>
+                {:else if j.status === "paused"}
+                  <button class="jbtn play" onclick={() => { haptic(); resumeJob(j.id); }} aria-label="Reanudar"><Icon name="play" size={16} /></button>
+                {/if}
+                <button class="cancel" onclick={() => cancelJob(j.id)} aria-label="Cancelar"><Icon name="close" size={16} /></button>
+              </div>
+              <div class="bar" class:indet={j.status === "running" && !j.total} class:paused={j.status === "paused"}>
+                <i style="width:{j.status === 'queued' ? 0 : j.total ? pct(j) : 30}%"></i>
+              </div>
             </div>
-            <button class="cancel" onclick={() => cancelJob(j.id)} aria-label="Cancelar"><Icon name="close" size={16} /></button>
-          </div>
-          <div class="bar" class:indet={j.status === "running" && !j.total}>
-            <i style="width:{j.status === 'queued' ? 0 : j.total ? pct(j) : 30}%"></i>
-          </div>
+          </SwipeRow>
         </div>
       {/each}
     </section>
@@ -161,8 +205,15 @@
       </div>
       {#each finishedJobs as j (j.id)}
         <div class="job failed" transition:slide={{ duration: motion(250) }}>
-          <b>{j.title}</b>
-          <small>{j.status === "cancelled" ? "Cancelada" : j.error}</small>
+          <div class="job-top">
+            <div class="job-info">
+              <b>{j.title}</b>
+              <small>{j.status === "cancelled" ? "Cancelada" : j.error}</small>
+            </div>
+            {#if j.status === "error"}
+              <button class="retry" onclick={() => { haptic(); resumeJob(j.id); }}><Icon name="refresh" size={15} stroke={2.6} /> Reintentar</button>
+            {/if}
+          </div>
         </div>
       {/each}
     </section>
@@ -171,32 +222,43 @@
   <section>
     <div class="h3row">
       <h3>Guardados · {dl.library.length} · {formatBytes(totalSize)}</h3>
-      <button class="link" onclick={refreshLibrary}>{dl.libLoading ? "…" : "Actualizar"}</button>
+      <button class="link" onclick={refreshLibrary}>{#if dl.libLoading}<Loader size={5} />{:else}Actualizar{/if}</button>
     </div>
 
     <div class="lib">
       {#each dl.library as item, i (item.path)}
-        <button class="file" style="--d:{Math.min(i, 10) * 40}ms" animate:flip={{ duration: 300 }} onclick={() => act(item)}>
-          <span class="ficon {item.kind}"><Icon name={kindIcon[item.kind] || "file"} size={22} /></span>
-          <div class="finfo">
-            <b>{item.name}</b>
-            <small>{kindLabel[item.kind]} · {formatBytes(item.size)} · {timeAgo(item.modified)}</small>
-          </div>
-          {#if extracting === item.path}
-            <span class="mini-spin"></span>
-          {:else if isArchive(item.kind) || item.kind === "apk"}
-            <span class="go" role="presentation" onclick={(e) => { e.stopPropagation(); install(item); }}>
-              {item.kind === "apk" ? "Instalar" : "Usar"}
-            </span>
-          {/if}
-        </button>
-      {:else}
-        <div class="empty" in:fade>
-          <div class="big"><Icon name="download" size={34} /></div>
-          Todavía no hay descargas. Busca mods en <b>Explorar</b> o comparte un enlace con FunkVault.
+        <div animate:flip={{ duration: motion(300) }} out:slide={{ duration: motion(220) }}>
+          <SwipeRow
+            right={isArchive(item.kind) || item.kind === "apk" ? { icon: item.kind === "apk" ? "android" : "bolt", label: item.kind === "apk" ? "Instalar" : "Usar", color: "var(--accent-3)", run: () => install(item) } : null}
+            left={{ icon: "trash", label: app.settings.useTrash ? "A la papelera" : "Borrar", color: "var(--danger)", run: () => askDelete(item), remove: app.settings.useTrash }}
+          >
+            <button class="file" style="--d:{Math.min(i, 10) * 40}ms" onclick={() => act(item)}>
+              <span class="ficon {item.kind}"><Icon name={kindIcon[item.kind] || "file"} size={22} /></span>
+              <div class="finfo">
+                <b>{item.name}</b>
+                <small>{kindLabel[item.kind]} · {formatBytes(item.size)} · {timeAgo(item.modified)}</small>
+              </div>
+              {#if extracting === item.path}
+                <Loader size={5} />
+              {:else if isArchive(item.kind) || item.kind === "apk"}
+                <span class="go" role="presentation" onclick={(e) => { e.stopPropagation(); install(item); }}>
+                  {item.kind === "apk" ? "Instalar" : "Usar"}
+                </span>
+              {/if}
+            </button>
+          </SwipeRow>
         </div>
+      {:else}
+        {#if dl.libLoading}
+          {#each [0, 1, 2] as k}<div class="skel lib-skel" style="animation-delay:{k * 100}ms"></div>{/each}
+        {:else}
+          <Empty icon="download" title="Todavía no hay descargas" text="Busca mods en Explorar, comparte un enlace con FunkVault o toca el botón + para pegar uno." />
+        {/if}
       {/each}
     </div>
+    {#if dl.library.length}
+      <p class="tip">Desliza un archivo a la derecha para usarlo o a la izquierda para borrarlo</p>
+    {/if}
   </section>
 
   <div class="setting">
@@ -227,7 +289,7 @@
           <button onclick={() => share(selected)}><i><Icon name="share" size={18} /></i>Compartir</button>
         {/if}
         <button onclick={() => { renaming = true; renameValue = selected.name; }}><i><Icon name="edit" size={18} /></i>Renombrar</button>
-        <button class="danger-text" onclick={() => { confirmDelete = selected; selected = null; }}><i><Icon name="trash" size={18} /></i>Borrar</button>
+        <button class="danger-text" onclick={() => askDelete(selected)}><i><Icon name="trash" size={18} /></i>{app.settings.useTrash ? "Mandar a la papelera" : "Borrar"}</button>
       </div>
     {/if}
   {/if}
@@ -242,6 +304,67 @@
 </Sheet>
 
 <style>
+  .job-ico {
+    width: 36px;
+    height: 36px;
+    flex: none;
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    color: var(--accent-3);
+    background: rgba(46, 230, 255, 0.1);
+  }
+
+  .job.paused .job-ico {
+    color: var(--warn);
+    background: rgba(250, 204, 21, 0.1);
+  }
+
+  .jbtn {
+    width: 34px;
+    height: 34px;
+    flex: none;
+    border-radius: 11px;
+    display: grid;
+    place-items: center;
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .jbtn.play {
+    color: #0b0912;
+    background: var(--ok);
+  }
+
+  .bar.paused i {
+    background: var(--warn) !important;
+    animation: none !important;
+  }
+
+  .retry {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 8px 11px;
+    border-radius: 11px;
+    font-size: 0.78rem;
+    font-weight: 800;
+    color: #0b0912;
+    background: var(--accent-3);
+  }
+
+  .lib-skel {
+    height: 64px;
+    border-radius: 18px;
+  }
+
+  .tip {
+    margin: 10px 0 0;
+    text-align: center;
+    font-size: 0.72rem;
+    color: rgba(164, 157, 191, 0.75);
+  }
+
   main {
     padding: var(--top) 16px calc(var(--bottom) + 100px);
     max-width: 680px;
@@ -423,12 +546,13 @@
   }
 
   .file {
+    width: 100%;
     display: flex;
     align-items: center;
     gap: 12px;
     padding: 12px;
     border-radius: 16px;
-    background: rgba(255, 255, 255, 0.04);
+    background: #120f1b;
     border: 1px solid var(--line);
     text-align: left;
     animation: rise 0.5s var(--ease) backwards;
@@ -482,14 +606,6 @@
     background: linear-gradient(120deg, var(--accent-3), var(--accent));
   }
 
-  .mini-spin {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    border: 3px solid rgba(255, 255, 255, 0.12);
-    border-top-color: var(--accent-3);
-    animation: spin 0.8s linear infinite;
-  }
 
   .empty {
     text-align: center;
@@ -500,9 +616,6 @@
     border: 1px dashed var(--line);
   }
 
-  .empty b {
-    color: var(--text);
-  }
 
   .big {
     display: grid;

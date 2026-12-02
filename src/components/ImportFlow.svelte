@@ -1,4 +1,5 @@
 <script>
+  import Loader from "./Loader.svelte";
   import { untrack } from "svelte";
   import { fly, fade, slide, scale } from "svelte/transition";
   import { job, install, cancel, close, installApkFromArchive, convertPc, repairInstalled } from "../lib/importer.svelte.js";
@@ -370,7 +371,7 @@
           <p class="installed">{it.name}<small>{it.dest}</small></p>
         {/each}
         {#if job.checking}
-          <p class="check-line"><span class="mini-spin"></span> Revisando archivos y scripts…</p>
+          <p class="check-line"><Loader size={5} /> Revisando archivos y scripts…</p>
         {:else if job.checks.length}
           {@const bad = job.checks.reduce((n, c) => n + c.report.items.filter((i) => i.level === "bad").length, 0)}
           {@const warns = job.checks.reduce((n, c) => n + c.report.items.filter((i) => i.level === "warn").length, 0)}
@@ -1076,12 +1077,4 @@
     color: var(--ok);
   }
 
-  .mini-spin {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    border: 2px solid rgba(255, 255, 255, 0.2);
-    border-top-color: var(--accent);
-    animation: spin 0.8s linear infinite;
-  }
 </style>

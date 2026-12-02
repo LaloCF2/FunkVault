@@ -3,6 +3,7 @@
 
 mod analysis;
 mod archive;
+mod creator;
 mod engines;
 mod library;
 mod logs;
@@ -12,6 +13,7 @@ mod pcport;
 mod repair;
 mod storage;
 mod tools;
+mod trash;
 mod util;
 
 use tauri::Manager;
@@ -77,6 +79,17 @@ pub fn run() {
             tools::restore_backup,
             tools::audit_mod,
             rar_supported,
+            trash::trash_mod,
+            trash::trash_file,
+            trash::restore_trash,
+            trash::list_trash,
+            trash::purge_trash,
+            creator::read_pack,
+            creator::write_pack,
+            creator::compare_mods,
+            creator::png_optimizer_available,
+            creator::optimize_pngs,
+            creator::copy_for_edit,
             pcport::pc_scan,
             pcport::pc_convert,
             pcport::read_entry_b64,

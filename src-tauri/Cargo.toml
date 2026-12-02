@@ -1,6 +1,6 @@
 [package]
 name = "funkvault"
-version = "0.5.0"
+version = "0.6.0"
 description = "FunkVault: gestor de mods de FNF para Android (fork de Solar Launcher)"
 authors = ["lalo_cf", "Team Solar Engine (proyecto original)"]
 license = "MIT"
@@ -16,6 +16,9 @@ default = []
 # Soporte .rar (usa la librería oficial UnRAR en C++). El workflow lo intenta activar;
 # si no compila, la app se compila sin él.
 rar = ["dep:unrar"]
+# Comprimir PNG sin perder calidad (Modo creador). Usa libdeflate en C; si no compila,
+# el workflow compila sin él y la opción sale como "no disponible".
+png = ["dep:oxipng"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -30,6 +33,10 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 zip = { version = "8", default-features = false, features = ["deflate", "deflate64"] }
 # .7z en Rust puro.
 sevenz-rust = "0.6"
+# Analizador real de Lua (LuaJIT, el que usa Psych) para revisar y reparar scripts.
+full_moon = { version = "2", default-features = false, features = ["luajit"] }
+# PNG (opcional, ver [features]).
+oxipng = { version = "9", default-features = false, optional = true }
 # .rar (opcional, ver [features]).
 unrar = { version = "0.5", optional = true }
 

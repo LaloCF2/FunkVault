@@ -3,6 +3,8 @@
 import { api, onProgress, log, errorText } from "./api.js";
 import { scan, toast, app, dirs, engineInfo } from "./store.svelte.js";
 import { refreshLibrary } from "./downloads.svelte.js";
+import { originFor } from "./origins.js";
+import { clearByOrigin } from "./modupdates.svelte.js";
 
 /*
  stage:
@@ -32,6 +34,8 @@ export const job = $state({
   checking: false,
   // Mod de PC detectado (resultado de pc_scan) o null
   pc: null,
+  // De qué ficha vino (para avisar de actualizaciones)
+  origin: null,
 });
 
 let unlisten = null;
@@ -66,6 +70,7 @@ function reset(title, source) {
     checks: [],
     checking: false,
     pc: null,
+    origin: null,
   });
 }
 
@@ -85,6 +90,7 @@ export async function importLocal(path, name, temp = false, source = "Archivo de
   await ensureListener();
   job.archivePath = path;
   job.temp = temp;
+  job.origin = originFor(path);
   await analyze();
 }
 
@@ -154,6 +160,7 @@ export async function install(picks, engine, folder, replace = false, baseVersio
           source: job.source,
           file: job.analysis?.file_name || "",
           installed: Date.now(),
+          ...(job.origin ? { origin: job.origin } : {}),
         },
       });
       job.installed.push({ name: pick.name, dest });
@@ -177,6 +184,7 @@ async function finishInstall(engine) {
   job.stage = "done";
   job.error = "";
   job.engine = { path: engine.path, name: engine.name };
+  if (job.origin) clearByOrigin(job.origin);
   if (job.temp) api.deleteTemp(job.archivePath);
   else if (app.settings.deleteAfterInstall && job.archivePath.includes("/FunkVault/")) {
     await api.deleteDownload(job.archivePath).catch(() => {});

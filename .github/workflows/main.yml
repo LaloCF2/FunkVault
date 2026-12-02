@@ -1,9 +1,16 @@
 name: Compilar APK
 
+# Cada push a main compila un APK DE PRUEBA (solo en Artifacts, no en Releases).
+# Para publicar a todos: Actions > Compilar APK > Run workflow > marca "Publicar en Releases".
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publicar:
+        description: "Publicar en Releases (lo ven todos los usuarios)"
+        type: boolean
+        default: false
 
 # Para publicar la versión en "Releases" (solo cuando hay llave fija guardada).
 permissions:
@@ -16,7 +23,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Descargar el código
         uses: actions/checkout@v5
@@ -77,22 +84,42 @@ jobs:
       - name: Instalar dependencias
         run: npm install --no-audit --no-fund
 
+      # Clave del Modo creador: se guarda en el secreto CREATOR_KEY.
+      # A la app solo llega una huella (no la clave), así nadie la puede leer del código.
+      - name: Preparar clave del Modo creador
+        env:
+          CREATOR_KEY: ${{ secrets.CREATOR_KEY }}
+        run: |
+          if [ -z "$CREATOR_KEY" ]; then
+            echo "::warning::Falta el secreto CREATOR_KEY: el Modo creador no se podrá desbloquear en este APK."
+            exit 0
+          fi
+          HASH=$(python3 scripts/creator_hash.py)
+          echo "VITE_CREATOR_HASH=$HASH" >> "$GITHUB_ENV"
+          echo "Huella del Modo creador lista."
+
       - name: Generar proyecto Android
         run: |
           npx tauri android init --ci
           python3 scripts/patch_android.py
 
-      # Primero se intenta con soporte .rar (UnRAR en C++). Si falla, se compila sin él.
+      # Primero con todo (.rar y compresor de PNG); si algo de C no compila, se quita y se intenta de nuevo.
       - name: Compilar APK (arm64)
         run: |
-          if npx tauri android build --apk --target aarch64 --features rar; then
-            echo "RAR_SUPPORT=si" >> "$GITHUB_ENV"
-            echo "Compilado con soporte .rar"
-          else
-            echo "::warning::No se pudo compilar con soporte .rar; se compila sin él."
-            echo "RAR_SUPPORT=no" >> "$GITHUB_ENV"
-            npx tauri android build --apk --target aarch64
-          fi
+          for FEATS in "rar,png" "png" "rar" ""; do
+            echo "Probando con: [${FEATS:-ninguna}]"
+            if [ -n "$FEATS" ]; then ARGS="--features $FEATS"; else ARGS=""; fi
+            if npx tauri android build --apk --target aarch64 $ARGS; then
+              echo "FEATS_OK=${FEATS:-ninguna}" >> "$GITHUB_ENV"
+              case ",$FEATS," in *,rar,*) echo "RAR_SUPPORT=si" >> "$GITHUB_ENV";; *) echo "RAR_SUPPORT=no" >> "$GITHUB_ENV";; esac
+              if [ "$FEATS" != "rar,png" ]; then
+                echo "::warning::Se compiló sin algunas funciones opcionales (quedó: ${FEATS:-ninguna})."
+              fi
+              exit 0
+            fi
+          done
+          echo "::error::No se pudo compilar el APK."
+          exit 1
 
       - name: Firmar APK
         env:
@@ -122,21 +149,40 @@ jobs:
           "$BT/apksigner" verify FunkVault-arm64.apk
           ls -lh FunkVault-arm64.apk
 
-      - name: Subir APK
-        uses: actions/upload-artifact@v5
+      - name: Nombre del APK
+        run: |
+          VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "APP_VER=$VER" >> "$GITHUB_ENV"
+          cp FunkVault-arm64.apk "FunkVault-v$VER-prueba.apk"
+
+      - name: Subir APK de prueba (Artifacts)
+        uses: actions/upload-artifact@v6
         with:
-          name: FunkVault-APK
-          path: FunkVault-arm64.apk
+          name: FunkVault-v${{ env.APP_VER }}-prueba
+          path: FunkVault-v${{ env.APP_VER }}-prueba.apk
           if-no-files-found: error
 
-      # Con llave fija, cada versión nueva se publica en Releases.
+      - name: Resumen
+        run: |
+          {
+            echo "### FunkVault v$APP_VER"
+            echo "- Funciones opcionales: $FEATS_OK"
+            echo "- APK de prueba: en **Artifacts** (abajo)."
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.publicar }}" = "true" ]; then
+              echo "- Publicado en **Releases** para todos."
+            else
+              echo "- **No** se publicó en Releases (los usuarios no lo ven)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Solo si lo pides a mano (Run workflow > Publicar en Releases).
       # La app revisa ahí si hay actualización (Ajustes > Buscar actualizaciones).
       - name: Publicar en Releases
-        if: env.HAS_KEY == 'true'
+        if: env.HAS_KEY == 'true' && github.event_name == 'workflow_dispatch' && inputs.publicar
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          VER="$APP_VER"
           FILE="FunkVault-v$VER.apk"
           cp FunkVault-arm64.apk "$FILE"
           NOTES="FunkVault v$VER para Android (arm64). Soporte .rar: $RAR_SUPPORT."

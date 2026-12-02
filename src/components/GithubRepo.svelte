@@ -1,4 +1,5 @@
 <script>
+  import Loader from "./Loader.svelte";
   import { untrack } from "svelte";
   import { slide } from "svelte/transition";
   import Panel from "./Panel.svelte";
@@ -120,7 +121,7 @@
                       <small>{formatBytes(a.size)} · {formatCount(a.download_count)} descargas</small>
                     </span>
                     <button class="dl" class:ok={queued[a.id] === "ok"} onclick={() => get(a, r)} disabled={queued[a.id] === "busy"} aria-label="Descargar">
-                      {#if queued[a.id] === "busy"}<span class="mini-spin"></span>{:else if queued[a.id] === "ok"}<Icon name="check" size={18} stroke={3} />{:else}<Icon name="download" size={18} stroke={2.4} />{/if}
+                      {#if queued[a.id] === "busy"}<Loader size={5} />{:else if queued[a.id] === "ok"}<Icon name="check" size={18} stroke={3} />{:else}<Icon name="download" size={18} stroke={2.4} />{/if}
                     </button>
                   </div>
                 {:else}
@@ -416,14 +417,6 @@
     font-size: 0.85rem;
   }
 
-  .mini-spin {
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    border: 3px solid rgba(0, 0, 0, 0.2);
-    border-top-color: #0b0912;
-    animation: spin 0.8s linear infinite;
-  }
 
   .skel {
     height: 22px;

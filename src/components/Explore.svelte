@@ -8,6 +8,12 @@
   import { app } from "../lib/store.svelte.js";
   import { cachedCatalog, loadCatalog, KINDS, GAMA } from "../lib/lalocf.js";
   import Icon from "./Icon.svelte";
+  import Empty from "./Empty.svelte";
+  import Loader from "./Loader.svelte";
+  import { favs, isFav, toggleFav } from "../lib/favorites.svelte.js";
+  import { jobFor } from "../lib/downloads.svelte.js";
+  import { pullRefresh } from "../lib/gestures.js";
+  import { haptic } from "../lib/haptics.js";
 
   let { visible = true, jump = null } = $props();
 
@@ -15,8 +21,9 @@
   let hub = $state(app.settings.showPorts ? "ports" : "gb");
   let hubs = $derived(
     [
-      app.settings.showPorts && { id: "ports", label: "LaloCF Ports", icon: "globe" },
+      app.settings.showPorts && { id: "ports", label: "LaloCF", icon: "globe" },
       app.settings.showGameBanana && { id: "gb", label: "GameBanana", icon: "grid" },
+      { id: "fav", label: "Favoritos", icon: "heart" },
     ].filter(Boolean)
   );
   $effect(() => {
@@ -28,6 +35,7 @@
   });
 
   function setHub(h) {
+    if (h !== hub) haptic();
     hub = h;
     if (h === "ports" && !catalog) loadPorts();
     if (h === "gb" && !items.length) loadPage(true);
@@ -168,6 +176,28 @@
     }
   }
 
+  async function refresh() {
+    if (hub === "ports") await loadPorts();
+    else if (hub === "gb") await loadPage(true);
+  }
+
+  function favCard(source, m) {
+    return source === "ports"
+      ? { source, id: m.id, title: m.title, img: m.img, sub: m.engine || KINDS[m.kind]?.label }
+      : { source, id: m.id, title: m.name, img: m.image, sub: m.author };
+  }
+
+  function heart(e, source, m) {
+    e.stopPropagation();
+    toggleFav(favCard(source, m));
+  }
+
+  function openFav(f) {
+    openLayer(f.source === "ports" ? { layer: "ports", id: f.id } : { layer: "gbmod", id: f.id });
+  }
+
+  const keyOpen = (fn) => (e) => (e.key === "Enter" || e.key === " ") && fn();
+
   onMount(() => {
     // El catálogo guardado se muestra al instante y se actualiza por detrás.
     if (hub === "ports") loadPorts();
@@ -175,7 +205,7 @@
   });
 </script>
 
-<main>
+<main use:pullRefresh={{ onRefresh: refresh }}>
   <header class="rise">
     <h1>Explorar</h1>
     <p>Descarga dentro de la app, o pega un enlace de MediaFire, Drive, GitHub o directo.</p>
@@ -194,15 +224,37 @@
   </section>
 
   {#if hubs.length > 1}
-    <div class="hubs rise" style="--d:90ms" style:--i={hubs.findIndex((h) => h.id === hub)}>
+    <div class="hubs rise" style="--d:90ms; --n:{hubs.length}" style:--i={hubs.findIndex((h) => h.id === hub)}>
       <span class="hub-ind"></span>
       {#each hubs as h}
-        <button class:on={hub === h.id} onclick={() => setHub(h.id)}><Icon name={h.icon} size={17} /> {h.label}</button>
+        <button class:on={hub === h.id} onclick={() => setHub(h.id)}><Icon name={h.id === "fav" && hub === "fav" ? "heartFill" : h.icon} size={17} /> {h.label}{#if h.id === "fav" && favs.list.length}<small class="fav-n">{favs.list.length}</small>{/if}</button>
       {/each}
     </div>
   {/if}
 
-  {#if !hubs.length}
+  {#if hub === "fav"}
+    {#if !favs.list.length}
+      <Empty icon="heart" title="Aún no tienes favoritos" text="Toca el corazón en un mod de LaloCF Ports o GameBanana para guardarlo aquí y bajarlo después." />
+    {:else}
+      <div class="grid">
+        {#each favs.list as f, i (f.key)}
+          {@const jb = jobFor(f.title)}
+          <div class="item" role="button" tabindex="0" style="--d:{(i % 10) * 45}ms" onclick={() => openFav(f)} onkeydown={keyOpen(() => openFav(f))}>
+            <div class="thumb">
+              {#if f.img}<img src={f.img} alt="" loading="lazy" />{/if}
+              <span class="likes">{f.source === "ports" ? "LaloCF Ports" : "GameBanana"}</span>
+              <button class="heart on" onclick={(e) => { e.stopPropagation(); toggleFav(f); }} aria-label="Quitar de favoritos"><Icon name="heartFill" size={17} /></button>
+              {#if jb}<span class="cardbar"><i style="width:{jb.total ? (jb.done / jb.total) * 100 : 8}%"></i></span>{/if}
+            </div>
+            <div class="meta">
+              <b>{f.title}</b>
+              <small>{f.sub || ""}</small>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  {:else if !hubs.length}
     <p class="results">Activa LaloCF Ports o GameBanana en Ajustes para explorar mods.</p>
   {:else if hub === "ports"}
     <div class="search rise" style="--d:110ms">
@@ -237,13 +289,17 @@
     <div class="grid">
       {#each pItems as m, i (m.id)}
         {@const st = engineStyle[m.engineKind] || engineStyle.other}
-        <button class="item" class:feat={i === 0 && pKind === "mod" && !pQuery} class:logo={m.kind === "apk"} style="--d:{(i % 10) * 45}ms" onclick={() => openLayer({ layer: "ports", id: m.id })}>
+        {@const jb = jobFor(m.title)}
+        {@const fav = isFav("ports", m.id)}
+        <div class="item" role="button" tabindex="0" class:feat={i === 0 && pKind === "mod" && !pQuery} class:logo={m.kind === "apk"} style="--d:{(i % 10) * 45}ms" onclick={() => openLayer({ layer: "ports", id: m.id })} onkeydown={keyOpen(() => openLayer({ layer: "ports", id: m.id }))}>
           <div class="thumb">
             {#if m.img}<img src={m.img} alt="" loading="lazy" />{/if}
             <span class="likes">
               {#if m.pinned}<Icon name="star" size={11} />{/if}
               {#if m.isNew}Nuevo{:else if m.downloadsCount}<Icon name="download" size={11} /> {formatCount(m.downloadsCount)}{:else if m.version}{m.version.slice(0, 18)}{/if}
             </span>
+            <button class="heart" class:on={fav} onclick={(e) => heart(e, "ports", m)} aria-label={fav ? "Quitar de favoritos" : "Guardar en favoritos"}><Icon name={fav ? "heartFill" : "heart"} size={17} /></button>
+            {#if jb}<span class="cardbar"><i style="width:{jb.total ? (jb.done / jb.total) * 100 : 8}%"></i></span>{/if}
           </div>
           <div class="meta">
             <b>{m.title}</b>
@@ -252,7 +308,7 @@
               {:else}{m.version || KINDS[m.kind].label}{/if}
             </small>
           </div>
-        </button>
+        </div>
       {/each}
       {#if portsLoading && !pItems.length}
         {#each [0, 1, 2, 3] as i}
@@ -267,10 +323,10 @@
         <button onclick={loadPorts}>Reintentar</button>
       </div>
     {:else if !portsLoading && catalog && !pItems.length}
-      <p class="results">No hay resultados.</p>
+      <Empty compact icon="search" title="Sin resultados" text={pQuery ? `Nada con «${pQuery}».` : "No hay nada en esta sección."} />
     {/if}
     {#if portsLoading && pItems.length}
-      <p class="results updating"><span class="mini"></span> Actualizando catálogo…</p>
+      <p class="results updating"><Loader size={5} /> Actualizando catálogo…</p>
     {/if}
   {:else}
   <div class="search rise" style="--d:110ms">
@@ -297,16 +353,20 @@
 
   <div class="grid">
     {#each items as m, i (m.id)}
-      <button class="item" class:feat={i === 0 && !activeQuery} style="--d:{(i % 10) * 45}ms" onclick={() => openLayer({ layer: "gbmod", id: m.id })}>
+      {@const jb = jobFor(m.name)}
+      {@const fav = isFav("gb", m.id)}
+      <div class="item" role="button" tabindex="0" class:feat={i === 0 && !activeQuery} style="--d:{(i % 10) * 45}ms" onclick={() => openLayer({ layer: "gbmod", id: m.id })} onkeydown={keyOpen(() => openLayer({ layer: "gbmod", id: m.id }))}>
         <div class="thumb">
           {#if m.image}<img src={i === 0 && !activeQuery ? m.big || m.image : m.image} alt="" loading="lazy" />{/if}
           <span class="likes"><Icon name="heart" size={11} /> {formatCount(m.likes)}</span>
+          <button class="heart" class:on={fav} onclick={(e) => heart(e, "gb", m)} aria-label={fav ? "Quitar de favoritos" : "Guardar en favoritos"}><Icon name={fav ? "heartFill" : "heart"} size={17} /></button>
+          {#if jb}<span class="cardbar"><i style="width:{jb.total ? (jb.done / jb.total) * 100 : 8}%"></i></span>{/if}
         </div>
         <div class="meta">
           <b>{m.name}</b>
           <small>{m.author}</small>
         </div>
-      </button>
+      </div>
     {/each}
     {#if loading}
       {#each [0, 1, 2, 3] as i}
@@ -321,7 +381,7 @@
       <button onclick={() => loadPage(!items.length)}>Reintentar</button>
     </div>
   {:else if !loading && items.length === 0}
-    <p class="results">No hay resultados.</p>
+    <Empty compact icon="search" title="Sin resultados" text="Prueba con otra palabra o cambia de sección." />
   {:else if !loading && more}
     <button class="more" onclick={() => loadPage()}>Cargar más</button>
   {/if}
@@ -604,7 +664,7 @@
   .hubs {
     position: relative;
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(var(--n, 2), 1fr);
     margin-top: 14px;
     padding: 4px;
     border-radius: 18px;
@@ -617,7 +677,7 @@
     top: 4px;
     bottom: 4px;
     left: 4px;
-    width: calc(50% - 4px);
+    width: calc((100% - 8px) / var(--n, 2));
     border-radius: 14px;
     background: linear-gradient(120deg, var(--accent), var(--accent-2));
     box-shadow: 0 6px 22px rgba(255, 95, 176, 0.3);
@@ -693,13 +753,73 @@
     gap: 8px;
   }
 
-  .mini {
-    width: 14px;
-    height: 14px;
+
+  .item {
+    cursor: pointer;
+    transition: transform 0.2s var(--spring);
+  }
+
+  .item:active {
+    transform: scale(0.97);
+  }
+
+  .heart {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 2;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
-    border: 2px solid rgba(255, 255, 255, 0.2);
-    border-top-color: var(--accent);
-    animation: spin 0.8s linear infinite;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+
+  .heart.on {
+    color: var(--accent-2);
+    animation: beat 0.45s var(--spring);
+  }
+
+  @keyframes beat {
+    40% {
+      transform: scale(1.3);
+    }
+  }
+
+  .cardbar {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    z-index: 2;
+    height: 5px;
+    border-radius: 99px;
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0.55);
+  }
+
+  .cardbar i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, var(--accent-3), var(--accent));
+    transition: width 0.5s var(--ease);
+  }
+
+  .fav-n {
+    padding: 1px 7px;
+    border-radius: 99px;
+    font-size: 0.7rem;
+    background: rgba(0, 0, 0, 0.25);
+  }
+
+  .hubs button {
+    font-size: 0.86rem;
+    padding: 11px 4px !important;
   }
 
   .link-row :global(.ico) {

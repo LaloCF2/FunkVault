@@ -146,6 +146,7 @@ export async function profile(id) {
     likes: d?._nLikeCount || 0,
     views: d?._nViewCount || 0,
     url: d?._sProfileUrl || `https://gamebanana.com/mods/${id}`,
+    updated: d?._tsDateUpdated || d?._tsDateModified || d?._tsDateAdded || 0,
     files,
   };
 }

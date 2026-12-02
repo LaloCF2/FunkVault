@@ -175,7 +175,7 @@ export function linkAction(link) {
   const path = u.pathname.toLowerCase();
   if (/\.(zip|7z|rar|apk)$/.test(path)) return "download";
   if (host === "github.com" && !path.includes("/releases/download/") && path.split("/").filter(Boolean).length >= 2) return "github";
-  if (host.includes("mediafire.com") && path.includes("/file")) return "download";
+  if (host.includes("mediafire.com") && !path.includes("/folder/")) return "download";
   if ((host.includes("drive.google.com") && path.includes("/file/")) || host.includes("drive.usercontent.google.com")) return "download";
   if (host.includes("drive.google.com") && u.searchParams.get("id")) return "download";
   if (host === "gamebanana.com" && /\/mods\/\d+/.test(path)) return "download";

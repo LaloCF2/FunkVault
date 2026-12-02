@@ -1,10 +1,11 @@
 // Cola de descargas (la hace Android en segundo plano) y biblioteca de archivos descargados.
 import { api, log, errorText, isTauri, load, save } from "./api.js";
 import { app, dirs, toast } from "./store.svelte.js";
-import { classify, extractUrl, driveUrl, resolveMediafire } from "./links.js";
+import { classify, extractUrl, driveUrl, mediafireName } from "./links.js";
 import { profile } from "./gamebanana.js";
 import { openLayer } from "./nav.js";
 import { shareId } from "./lalocf.js";
+import { rememberJob, jobFinished } from "./origins.js";
 
 export const dl = $state({
   jobs: [],
@@ -18,6 +19,15 @@ const lastStatus = new Map();
 
 export function activeJobs() {
   return dl.jobs.filter((j) => j.status === "queued" || j.status === "running");
+}
+
+/** Progreso total de lo que se está bajando (0..1) o null si no se sabe. */
+export function totalProgress() {
+  const run = dl.jobs.filter((j) => j.status === "running" && j.total > 0);
+  if (!run.length) return null;
+  const done = run.reduce((n, j) => n + j.done, 0);
+  const total = run.reduce((n, j) => n + j.total, 0);
+  return total ? done / total : null;
 }
 
 export async function refreshJobs() {
@@ -35,6 +45,7 @@ export async function refreshJobs() {
     if (prev && prev !== j.status) {
       if (j.status === "done") {
         finished = true;
+        jobFinished(j.id, j.path);
         log("info", `Descarga terminada: ${j.name}`);
         toast(`Descarga lista: ${j.title}`, "ok", { label: "Instalar", run: () => openFromLibrary(j.path, j.name) });
       } else if (j.status === "error") {
@@ -45,7 +56,7 @@ export async function refreshJobs() {
     lastStatus.set(j.id, j.status);
   }
   if (finished) refreshLibrary();
-  if (activeJobs().length) timer = setTimeout(refreshJobs, 800);
+  if (activeJobs().length) timer = setTimeout(refreshJobs, 700);
 }
 
 export async function refreshLibrary() {
@@ -67,9 +78,10 @@ async function askNotifications() {
 }
 
 /** Agrega una URL directa a la cola. */
-export async function enqueue(url, title, fileName = null) {
+export async function enqueue(url, title, fileName = null, origin = null) {
   await askNotifications();
   const id = "dl-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
+  rememberJob(id, origin);
   try {
     await api.native("enqueueDownload", { id, url, fileName, title, destDir: dirs().downloads });
     lastStatus.set(id, "queued");
@@ -85,7 +97,7 @@ export async function enqueue(url, title, fileName = null) {
 }
 
 /** Convierte un enlace (GameBanana, MediaFire, Drive...) en descarga. */
-export async function downloadLink(text, title = "") {
+export async function downloadLink(text, title = "", origin = null) {
   const url = extractUrl(text);
   if (!url) {
     toast("No encontré un enlace válido", "error");
@@ -112,18 +124,18 @@ export async function downloadLink(text, title = "") {
     if (c.type === "unsupported") throw new Error(c.reason);
     if (c.type === "gb-mod") {
       const p = await profile(c.id);
-      if (p.files.length === 1) return downloadFile(p.files[0], p.name);
+      if (p.files.length === 1) return downloadFile(p.files[0], p.name, { type: "gb", id: c.id, title: p.name, stamp: p.updated });
       // Varios archivos: mostramos la ficha para elegir.
       openLayer({ layer: "gbmod", id: c.id });
       return true;
     }
     if (c.type === "mediafire") {
-      toast("Buscando el archivo en MediaFire…");
-      const direct = await resolveMediafire(c.url);
-      return !!(await enqueue(direct, title || "MediaFire"));
+      // El servicio de descargas abre la página, saca el enlace real (con cookies) y baja el archivo.
+      if (c.folder) throw new Error("Es una carpeta de MediaFire; comparte el archivo directamente.");
+      return !!(await enqueue(c.url, title || mediafireName(c.url) || "MediaFire", mediafireName(c.url), origin));
     }
-    if (c.type === "drive") return !!(await enqueue(driveUrl(c.id), title || "Google Drive"));
-    return !!(await enqueue(c.url, title || decodeURIComponent(url.split("/").pop().split("?")[0]) || "Descarga"));
+    if (c.type === "drive") return !!(await enqueue(driveUrl(c.id), title || "Google Drive", null, origin));
+    return !!(await enqueue(c.url, title || safeName(url) || "Descarga", null, origin));
   } catch (e) {
     log("error", `Enlace (${url}): ${errorText(e)}`);
     toast(errorText(e), "error");
@@ -131,14 +143,40 @@ export async function downloadLink(text, title = "") {
   }
 }
 
+function safeName(url) {
+  try {
+    return decodeURIComponent(url.split("/").pop().split("?")[0]);
+  } catch {
+    return url.split("/").pop().split("?")[0];
+  }
+}
+
 /** Archivo de la ficha de GameBanana (o enlace externo de la ficha). */
-export async function downloadFile(file, modName) {
-  if (file.external) return downloadLink(file.url, modName);
-  return !!(await enqueue(file.url, modName || file.name, file.name));
+export async function downloadFile(file, modName, origin = null) {
+  if (file.external) return downloadLink(file.url, modName, origin);
+  return !!(await enqueue(file.url, modName || file.name, file.name, origin));
+}
+
+/** La descarga activa (o en cola) que corresponde a un título, para mostrar su progreso. */
+export function jobFor(title) {
+  if (!title) return null;
+  return dl.jobs.find((j) => (j.status === "running" || j.status === "queued" || j.status === "paused") && j.title === title) || null;
 }
 
 export async function cancelJob(id) {
   await api.native("cancelDownload", { id }).catch(() => {});
+  refreshJobs();
+}
+
+export async function pauseJob(id) {
+  await api.native("pauseDownload", { id }).catch(() => {});
+  refreshJobs();
+}
+
+/** Reanudar una pausada o reintentar una que falló (sigue donde se quedó si se puede). */
+export async function resumeJob(id) {
+  await api.native("resumeDownload", { id }).catch(() => {});
+  lastStatus.set(id, "queued");
   refreshJobs();
 }
 

@@ -445,6 +445,8 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
             o.put("path", j.path)
             o.put("name", j.name)
             o.put("error", j.error)
+            o.put("speed", j.speed)
+            o.put("created", j.created)
             arr.put(o)
         }
         val ret = JSObject()
@@ -456,6 +458,36 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
     fun cancelDownload(invoke: Invoke) {
         val a = invoke.parseArgs(IdArgs::class.java)
         a.id?.let { DownloadService.cancel(it) }
+        invoke.resolve(JSObject())
+    }
+
+    @Command
+    fun pauseDownload(invoke: Invoke) {
+        val a = invoke.parseArgs(IdArgs::class.java)
+        a.id?.let { DownloadService.pause(it) }
+        invoke.resolve(JSObject())
+    }
+
+    @Command
+    fun resumeDownload(invoke: Invoke) {
+        val a = invoke.parseArgs(IdArgs::class.java)
+        a.id?.let { DownloadService.resume(activity, it) }
+        invoke.resolve(JSObject())
+    }
+
+    /** Vibración cortita al tocar (no necesita permiso). */
+    @Command
+    fun haptic(invoke: Invoke) {
+        val a = invoke.parseArgs(IdArgs::class.java)
+        activity.runOnUiThread {
+            val kind = when (a.id) {
+                "heavy" -> android.view.HapticFeedbackConstants.LONG_PRESS
+                "confirm" -> if (Build.VERSION.SDK_INT >= 30) android.view.HapticFeedbackConstants.CONFIRM
+                    else android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                else -> android.view.HapticFeedbackConstants.KEYBOARD_TAP
+            }
+            web?.performHapticFeedback(kind)
+        }
         invoke.resolve(JSObject())
     }
 

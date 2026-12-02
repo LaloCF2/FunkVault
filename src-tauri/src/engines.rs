@@ -639,7 +639,12 @@ pub fn merge_meta(existing: Option<serde_json::Value>, detected: &serde_json::Va
         Some(serde_json::Value::Object(mut old)) => {
             if let serde_json::Value::Object(new) = detected {
                 for (k, v) in new {
-                    old.entry(k.clone()).or_insert_with(|| v.clone());
+                    // De dónde se bajó y cuándo se instaló siempre es lo de esta instalación.
+                    if k == "origin" || k == "installed" || k == "installedIn" {
+                        old.insert(k.clone(), v.clone());
+                    } else {
+                        old.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
                 }
             }
             old.insert("fromCreator".into(), serde_json::Value::Bool(true));

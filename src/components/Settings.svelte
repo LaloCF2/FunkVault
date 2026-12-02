@@ -8,6 +8,9 @@
   import { updates } from "../lib/updates.svelte.js";
   import { checkUpdate } from "../lib/update.js";
   import { enqueue } from "../lib/downloads.svelte.js";
+  import { creator, unlock, lock } from "../lib/creator.svelte.js";
+  import { replaceState } from "$app/navigation";
+  import { haptic } from "../lib/haptics.js";
 
   let { onClose, onSuggest } = $props();
 
@@ -63,6 +66,60 @@
     toast("Caché del catálogo borrada");
   }
 
+  // Modo creador: 7 toques en la versión abren la clave (solo LaloCF la sabe).
+  let taps = 0;
+  let tapTimer;
+  let askKey = $state(false);
+  let key = $state("");
+  let keyBusy = $state(false);
+  let keyBad = $state(false);
+
+  function tapVersion() {
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => (taps = 0), 1500);
+    taps++;
+    if (creator.unlocked) {
+      if (taps >= 7) toast("El Modo creador ya está desbloqueado");
+      return;
+    }
+    if (taps >= 4 && taps < 7) haptic();
+    if (taps >= 7) {
+      taps = 0;
+      if (!creator.available) {
+        toast("Este APK no trae Modo creador", "error");
+        return;
+      }
+      askKey = true;
+      key = "";
+      keyBad = false;
+    }
+  }
+
+  function tryKey() {
+    if (!key.trim() || keyBusy) return;
+    keyBusy = true;
+    // Deja que se pinte el "Revisando…" antes de hacer la cuenta.
+    setTimeout(() => {
+      const ok = unlock(key);
+      keyBusy = false;
+      if (ok) {
+        askKey = false;
+        key = "";
+        setSetting("creatorMode", true);
+        haptic("confirm");
+        toast("Modo creador desbloqueado");
+      } else {
+        keyBad = true;
+        haptic("heavy");
+      }
+    }, 30);
+  }
+
+  function lockCreator() {
+    lock();
+    toast("Modo creador bloqueado");
+  }
+
   const accentNames = { morado: "Morado", rosa: "Rosa", cian: "Cian", verde: "Verde", rojo: "Rojo", naranja: "Naranja" };
 </script>
 
@@ -82,7 +139,16 @@
   <div class="group">
     <Toggle icon="trash" label="Borrar el archivo después de instalar" hint="Libera espacio en FunkVault/Descargas" checked={s.deleteAfterInstall} onChange={(v) => setSetting("deleteAfterInstall", v)} />
     <Toggle icon="play" label="Abrir el juego al terminar" hint="Para probar el mod en cuanto se instala (si el motor tiene su app vinculada)" checked={s.openAfterInstall} onChange={(v) => setSetting("openAfterInstall", v)} />
-    <Toggle icon="alert" label="Confirmar antes de borrar mods" checked={s.confirmDelete} onChange={(v) => setSetting("confirmDelete", v)} />
+    <Toggle icon="trash" label="Usar papelera" hint="Lo que borras se puede deshacer o regresar desde la Papelera; se vacía sola" checked={s.useTrash} onChange={(v) => setSetting("useTrash", v)} />
+    {#if s.useTrash}
+      <div class="days" transition:slide={{ duration: motion(220) }}>
+        <span>Vaciar después de</span>
+        {#each [3, 7, 15, 30] as d}
+          <button class:on={s.trashDays === d} onclick={() => setSetting("trashDays", d)}>{d} días</button>
+        {/each}
+      </div>
+    {/if}
+    <Toggle icon="alert" label="Confirmar antes de borrar" hint={s.useTrash ? "Con papelera no hace falta: tienes «Deshacer»" : "Pregunta antes de borrar para siempre"} checked={s.confirmDelete} onChange={(v) => setSetting("confirmDelete", v)} />
     <Toggle icon="shield" label="Revisar el mod al instalar" hint="Busca archivos dañados y errores simples en JSON y scripts; te deja arreglarlos" checked={s.checkAfterInstall} onChange={(v) => setSetting("checkAfterInstall", v)} />
     <Toggle icon="puzzle" label="Bloquear motores no compatibles" hint="Si el porter marcó para qué motores es el mod, no deja activarlo ni moverlo a otro (siempre queda en el Registro)" checked={s.blockIncompatible} onChange={(v) => setSetting("blockIncompatible", v)} />
   </div>
@@ -107,21 +173,28 @@
   <div class="group">
     <Toggle icon="bolt" label="Animaciones" hint="Apágalas si tu móvil va lento" checked={s.animations} onChange={(v) => setSetting("animations", v)} />
     <Toggle icon="image" label="Fondo con flechas" checked={s.background} onChange={(v) => setSetting("background", v)} />
+    <Toggle icon="hand" label="Vibración al tocar" hint="Vibra cortito al deslizar, cambiar de pestaña o confirmar" checked={s.haptics} onChange={(v) => setSetting("haptics", v)} />
   </div>
 
-  <h3>Modo creador</h3>
-  <div class="group">
-    <Toggle icon="wand" label="Herramientas para porters" hint="Revisar optimización de un mod (imágenes, audio, shaders) y ficha al exportar" checked={s.creatorMode} onChange={(v) => setSetting("creatorMode", v)} />
-    {#if s.creatorMode}
-      <div transition:slide={{ duration: motion(240) }}>
-        <Toggle icon="fileText" label="Ficha al exportar" hint="Al exportar un mod se crea un .txt con nombre, motor, versión y peso, listo para Telegram o YouTube" checked={s.exportSheet} onChange={(v) => setSetting("exportSheet", v)} />
-        <div class="name-row">
-          <input bind:value={creatorName} placeholder="Tu nombre de porter (sale en la ficha)" onkeydown={(e) => e.key === "Enter" && saveName()} />
-          <button class="btn-main small" onclick={saveName}>Guardar</button>
+  {#if creator.unlocked}
+    <h3>Modo creador</h3>
+    <div class="group">
+      <Toggle icon="wand" label="Herramientas para porters" hint="Revisar optimización, editor de pack.json, comparar versiones, comprimir y ficha al exportar" checked={s.creatorMode} onChange={(v) => setSetting("creatorMode", v)} />
+      {#if s.creatorMode}
+        <div transition:slide={{ duration: motion(240) }}>
+          <Toggle icon="fileText" label="Ficha al exportar" hint="Al exportar un mod se crea un .txt con nombre, motor, versión y peso, listo para Telegram o YouTube" checked={s.exportSheet} onChange={(v) => setSetting("exportSheet", v)} />
+          <div class="name-row">
+            <input bind:value={creatorName} placeholder="Tu nombre de porter (sale en la ficha)" onkeydown={(e) => e.key === "Enter" && saveName()} />
+            <button class="btn-main small" onclick={saveName}>Guardar</button>
+          </div>
         </div>
-      </div>
-    {/if}
-  </div>
+      {/if}
+      <button class="link-row" onclick={lockCreator}>
+        <span class="ic"><Icon name="lock" size={19} /></span>
+        <span class="txt"><b>Bloquear Modo creador</b><small>Para prestar el celular; se vuelve a abrir con tu clave</small></span>
+      </button>
+    </div>
+  {/if}
 
   <h3>Permisos</h3>
   <div class="group">
@@ -139,7 +212,9 @@
 
   <h3>App</h3>
   <div class="group">
-    <Toggle icon="refresh" label="Buscar actualizaciones al abrir" checked={s.checkUpdates} onChange={(v) => setSetting("checkUpdates", v)} />
+    <Toggle icon="refresh" label="Buscar actualizaciones de FunkVault al abrir" checked={s.checkUpdates} onChange={(v) => setSetting("checkUpdates", v)} />
+    <Toggle icon="sparkle" label="Avisar si un mod tiene versión nueva" hint="Para mods que bajaste de LaloCF Ports o GameBanana desde la app" checked={s.modUpdates} onChange={(v) => setSetting("modUpdates", v)} />
+    <Toggle icon="bell" label="Avisar de mods nuevos en LaloCF Ports" hint="Al abrir la app, si LaloCF subió algo nuevo" checked={s.newModsAlert} onChange={(v) => setSetting("newModsAlert", v)} />
     <button class="link-row" onclick={checkNow} disabled={updates.checking}>
       <span class="ic"><Icon name="download" size={19} /></span>
       <span class="txt"><b>{updates.checking ? "Buscando…" : "Buscar actualización ahora"}</b><small>Versión instalada: v{updates.current}</small></span>
@@ -152,6 +227,16 @@
     <button class="link-row" onclick={() => onSuggest?.()}>
       <span class="ic"><Icon name="sparkle" size={19} /></span>
       <span class="txt"><b>Sugerencias de LaloCF</b><small>Página de ports y herramienta de spritesheets</small></span>
+      <Icon name="chevron" size={18} />
+    </button>
+    <button class="link-row" onclick={() => replaceState("", { layer: "trash" })}>
+      <span class="ic"><Icon name="trash" size={19} /></span>
+      <span class="txt"><b>Papelera</b><small>Regresa o borra para siempre lo que borraste</small></span>
+      <Icon name="chevron" size={18} />
+    </button>
+    <button class="link-row" onclick={() => { onClose?.(); setTimeout(() => window.dispatchEvent(new Event("fv-welcome")), 350); }}>
+      <span class="ic"><Icon name="info" size={19} /></span>
+      <span class="txt"><b>Ver la bienvenida otra vez</b><small>Cómo funciona FunkVault</small></span>
       <Icon name="chevron" size={18} />
     </button>
     <button class="link-row" onclick={clearCatalog}>
@@ -168,11 +253,112 @@
     <b class="brand">FunkVault</b>
     <span>Por LaloCF</span>
     <small>Basado en Solar Launcher de Team Solar Engine (MIT)</small>
-    <small class="ver">v{updates.current}</small>
+    <button class="ver" onclick={tapVersion}>v{updates.current}</button>
   </footer>
 </Panel>
 
+{#if askKey}
+  <div class="key-back" role="presentation" onclick={() => (askKey = false)}>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
+    <div class="key-box pop" role="dialog" aria-label="Clave del Modo creador" onclick={(e) => e.stopPropagation()}>
+      <div class="key-ico"><Icon name="lock" size={24} /></div>
+      <b>Modo creador</b>
+      <small>Escribe tu clave de porter.</small>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input type="password" bind:value={key} class:bad={keyBad} autofocus placeholder="Clave" oninput={() => (keyBad = false)} onkeydown={(e) => e.key === "Enter" && tryKey()} />
+      {#if keyBad}<p class="bad-txt">Clave incorrecta</p>{/if}
+      <div class="key-btns">
+        <button class="btn-ghost" onclick={() => (askKey = false)}>Cancelar</button>
+        <button class="btn-main" onclick={tryKey} disabled={keyBusy || !key.trim()}>{keyBusy ? "Revisando…" : "Abrir"}</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 <style>
+  .key-back {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: rgba(5, 3, 10, 0.6);
+    backdrop-filter: blur(6px);
+    animation: fade 0.2s ease;
+  }
+
+  .key-box {
+    width: min(340px, 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 22px 18px 16px;
+    border-radius: 24px;
+    background: #17111f;
+    border: 1px solid var(--line);
+    box-shadow: 0 30px 60px rgba(0, 0, 0, 0.5);
+    text-align: center;
+  }
+
+  .key-ico {
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+    display: grid;
+    place-items: center;
+    margin-bottom: 6px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  }
+
+  .key-box small {
+    color: var(--muted);
+  }
+
+  .key-box input {
+    width: 100%;
+    margin-top: 10px;
+    padding: 13px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+    font-size: 1rem;
+    text-align: center;
+    outline: none;
+  }
+
+  .key-box input.bad {
+    border-color: #ff6b7a;
+    animation: shake 0.35s ease;
+  }
+
+  .bad-txt {
+    margin: 2px 0 0;
+    color: #ff6b7a;
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  .key-btns {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .key-btns button {
+    padding: 12px;
+    border-radius: 14px;
+  }
+
+  @keyframes shake {
+    20%, 60% { transform: translateX(-6px); }
+    40%, 80% { transform: translateX(6px); }
+  }
+
   h3 {
     margin: 22px 6px 8px;
     font-size: 0.75rem;
@@ -231,6 +417,34 @@
   .swatch.on {
     border-color: #fff;
     box-shadow: 0 0 18px var(--a);
+  }
+
+  .days {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 14px 12px 62px;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+
+  .days span {
+    width: 100%;
+  }
+
+  .days button {
+    padding: 6px 10px;
+    border-radius: 99px;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--line);
+  }
+
+  .days button.on {
+    color: #0b0912;
+    background: var(--accent);
+    border-color: transparent;
   }
 
   .name-row {
@@ -377,6 +591,8 @@
   }
 
   .ver {
+    color: rgba(164, 157, 191, 0.7);
+    font-size: 0.72rem;
     margin-top: 2px;
     padding: 2px 10px;
     border-radius: 99px;

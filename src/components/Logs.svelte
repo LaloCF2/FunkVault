@@ -1,4 +1,7 @@
 <script>
+  import Empty from "./Empty.svelte";
+  import Loader from "./Loader.svelte";
+  import { pullRefresh } from "../lib/gestures.js";
   import { untrack } from "svelte";
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
@@ -72,7 +75,7 @@
   });
 </script>
 
-<main>
+<main use:pullRefresh={{ onRefresh: async () => refresh() }}>
   <header class="rise">
     <h1>Registro</h1>
     <p>Todo lo que pasa en la app: descargas, instalaciones y errores. Si algo falla, copia esto y mándalo.</p>
@@ -82,7 +85,7 @@
     <button class:on={onlyErrors} onclick={() => (onlyErrors = !onlyErrors)}>
       Solo errores {errorCount ? `(${errorCount})` : ""}
     </button>
-    <button onclick={refresh}>{loading ? "…" : "Actualizar"}</button>
+    <button onclick={refresh}>{#if loading}<Loader size={5} />{:else}Actualizar{/if}</button>
     <button onclick={copy}>Copiar</button>
     <button class="danger" onclick={clearAll}>Borrar</button>
   </div>
@@ -97,7 +100,11 @@
         <div class="msg">{e.msg}</div>
       </div>
     {:else}
-      <p class="empty">{loading ? "Cargando…" : "No hay nada registrado todavía."}</p>
+      {#if loading}
+        <div class="empty"><Loader label="Cargando…" /></div>
+      {:else}
+        <Empty compact icon="list" title={onlyErrors ? "Sin errores" : "Nada por aquí"} text={onlyErrors ? "No hay errores registrados. ¡Todo jala!" : "No hay nada registrado todavía."} />
+      {/if}
     {/each}
   </div>
   {#if version}<p class="ver">FunkVault v{version}</p>{/if}

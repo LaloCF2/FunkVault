@@ -20,12 +20,22 @@
   import Backups from "../components/Backups.svelte";
   import Suggestions from "../components/Suggestions.svelte";
   import GithubRepo from "../components/GithubRepo.svelte";
+  import Snackbar from "../components/Snackbar.svelte";
+  import Fab from "../components/Fab.svelte";
+  import Welcome from "../components/Welcome.svelte";
+  import Trash from "../components/Trash.svelte";
+  import Empty from "../components/Empty.svelte";
+  import Loader from "../components/Loader.svelte";
+  import Sheet from "../components/Sheet.svelte";
+  import { pullRefresh } from "../lib/gestures.js";
+  import { haptic } from "../lib/haptics.js";
+  import { modUpdates, checkModUpdates, checkNewMods, updatesCount, openUpdate } from "../lib/modupdates.svelte.js";
   import { parseGithub } from "../lib/github.js";
   import Icon from "../components/Icon.svelte";
-  import { api, errorText, log, errorBus } from "../lib/api.js";
+  import { api, errorText, log, errorBus, load, save } from "../lib/api.js";
   import { app, scan, setExtraPaths, loadApps, toast, applyLook, motion } from "../lib/store.svelte.js";
   import { job, importLocal, markCopying } from "../lib/importer.svelte.js";
-  import { dl, refreshJobs, refreshLibrary, downloadLink, setOpener, activeJobs } from "../lib/downloads.svelte.js";
+  import { dl, refreshJobs, refreshLibrary, downloadLink, setOpener, activeJobs, totalProgress } from "../lib/downloads.svelte.js";
   import { openLayer, closeLayer } from "../lib/nav.js";
   import { setBackFallback } from "../lib/back.js";
   import { shareId } from "../lib/lalocf.js";
@@ -42,6 +52,53 @@
   let newPath = $state("");
   let errorsUnseen = $state(0);
   let lastAppsLoad = 0;
+
+  // Bienvenida: una sola vez (también a quien viene de la v0.5).
+  const upgraded = load("settings", null) !== null || load("engineMeta", null) !== null;
+  let showWelcome = $state(!load("welcomeSeen", false));
+  function welcomeDone() {
+    save("welcomeSeen", true);
+    showWelcome = false;
+  }
+
+  // Hoja "Pegar enlace" (desde el botón +)
+  let linkOpen = $state(false);
+  let linkText = $state("");
+  let linkBusy = $state(false);
+  let updatesOpen = $state(false);
+
+  async function pasteLink() {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (t) linkText = t.trim();
+    } catch {
+      toast("No pude leer el portapapeles; pega el enlace a mano", "error");
+    }
+  }
+
+  async function sendLink() {
+    if (!linkText.trim() || linkBusy) return;
+    linkBusy = true;
+    const ok = await downloadLink(linkText.trim());
+    linkBusy = false;
+    if (ok) {
+      linkText = "";
+      linkOpen = false;
+    }
+  }
+
+  const fabActions = [
+    { label: "Pegar enlace", icon: "link", color: "var(--accent-3)", run: () => { linkOpen = true; linkText = ""; pasteLink(); } },
+    { label: "Explorar mods", icon: "search", color: "var(--accent)", run: () => setTab("explore") },
+    { label: "Buscar motores", icon: "refresh", color: "var(--ok)", run: () => scan(false) },
+    { label: "Papelera", icon: "trash", color: "var(--accent-2)", run: () => openLayer({ layer: "trash" }) },
+  ];
+
+  async function refreshHome() {
+    await scan(false);
+    loadApps(true);
+    checkModUpdates(true);
+  }
 
   let layer = $derived(page.state?.layer ? page.state : null);
   let layerEngine = $derived(
@@ -91,6 +148,10 @@
           refreshLibrary();
           refreshJobs();
           pollPending();
+          setTimeout(() => {
+            checkModUpdates();
+            checkNewMods();
+          }, 2500);
         }
       } else {
         view = "permission";
@@ -256,6 +317,10 @@
       if (tab !== "logs") errorsUnseen += 1;
     };
     const onWindowError = (e) => log("error", `Interfaz: ${e.message || e.reason || e}`);
+    const onExplore = (e) => goExplore(e.detail || "ports");
+    const onWelcome = () => (showWelcome = true);
+    window.addEventListener("fv-explore", onExplore);
+    window.addEventListener("fv-welcome", onWelcome);
 
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
@@ -267,6 +332,8 @@
       window.removeEventListener("focus", onVisible);
       window.removeEventListener("error", onWindowError);
       window.removeEventListener("unhandledrejection", onWindowError);
+      window.removeEventListener("fv-explore", onExplore);
+      window.removeEventListener("fv-welcome", onWelcome);
       errorBus?.removeEventListener("error", onError);
     };
   });
@@ -282,7 +349,7 @@
   <Permission onRequest={requestAccess} onRetry={checkPermission} busy={requesting} error={permError} />
 {:else}
   <div class="tab" class:hide={tab !== "engines"}>
-    <main>
+    <main use:pullRefresh={{ onRefresh: refreshHome }}>
       <header class="rise">
         <div>
           <p class="hello"><Icon name={night ? "moon" : "sun"} size={15} /> {greeting()}</p>
@@ -317,7 +384,22 @@
           <span class="q-ico"><Icon name="shield" size={20} /></span>
           <span><b>Respaldos</b><small>Guarda tus mods</small></span>
         </button>
+        <button style="--c:var(--accent-2)" onclick={() => openLayer({ layer: "trash" })}>
+          <span class="q-ico"><Icon name="trash" size={20} /></span>
+          <span><b>Papelera</b><small>Lo que borraste</small></span>
+        </button>
       </section>
+
+      {#if updatesCount()}
+        <button class="updates rise" onclick={() => (updatesOpen = true)}>
+          <span class="up-ico"><Icon name="sparkle" size={20} /></span>
+          <span class="up-txt">
+            <b>{updatesCount()} mod(s) con versión nueva</b>
+            <small>Toca para ver cuáles y bajar la actualización</small>
+          </span>
+          <Icon name="chevron" size={18} />
+        </button>
+      {/if}
 
       <button class="promo rise" style="--d:140ms" onclick={() => openLayer({ layer: "suggest" })}>
         <span class="promo-ico"><Icon name="sparkle" size={22} /></span>
@@ -333,18 +415,15 @@
         {#each app.engines as engine, i (engine.path)}
           <EngineCard {engine} index={i} onOpen={openEngine} />
         {:else}
-          {#if !app.scanning}
-            <div class="empty rise">
-              <div class="empty-icon"><Icon name="mic" size={34} /></div>
-              <h3>No encontré motores</h3>
-              <p>
+          {#if app.scanning}
+            {#each [0, 1] as i}<div class="skel engine-skel" style="animation-delay:{i * 120}ms"></div>{/each}
+          {:else}
+            <Empty icon="mic" title="No encontré motores" action={{ label: "Descargar un motor", icon: "download", run: () => goExplore("ports") }}>
+              <p class="empty-p">
                 Busco carpetas como <b>.PsychEngine</b> o <b>.NovaFlare</b> en <b>{app.root}</b>.
                 Abre tu motor una vez para que cree su carpeta, o agrégala a mano abajo.
               </p>
-              <button class="empty-btn" onclick={() => goExplore("ports")}>
-                <Icon name="download" size={18} /> Descargar un motor
-              </button>
-            </div>
+            </Empty>
           {/if}
         {/each}
       </section>
@@ -389,7 +468,8 @@
     <Logs visible={tab === "logs"} />
   </div>
 
-  <BottomNav {tab} onChange={setTab} errors={errorsUnseen} active={downloading} />
+  <BottomNav {tab} onChange={setTab} errors={errorsUnseen} active={downloading} progress={totalProgress()} />
+  <Fab actions={fabActions} hidden={Boolean(layer) || tab === "logs" || (job.active && layer?.layer !== "import")} />
 
   {#if job.active && layer?.layer !== "import"}
     <button class="pill" transition:fly={{ y: 30, duration: motion(300) }} onclick={() => openLayer({ layer: "import" })}>
@@ -442,17 +522,43 @@
   <Suggestions onClose={closeLayer} onExplore={goExplore} />
 {/if}
 
-{#if app.toast}
-  {#key app.toast.id}
-    <div class="toast" class:error={app.toast.type === "error"} in:fly={{ y: 40, duration: motion(320) }}>
-      <Icon name={app.toast.type === "error" ? "alert" : "check"} size={18} />
-      <span>{app.toast.text}</span>
-      {#if app.toast.action}
-        <button onclick={() => { const a = app.toast.action; app.toast = null; a.run(); }}>{app.toast.action.label}</button>
-      {/if}
-    </div>
-  {/key}
+{#if layer?.layer === "trash"}
+  <Trash onClose={closeLayer} />
 {/if}
+
+<Sheet open={linkOpen} onClose={() => (linkOpen = false)} title="Pegar enlace" subtitle="GameBanana, MediaFire, Google Drive, Dropbox, GitHub o directo">
+  <div class="link-sheet">
+    <div class="link-field">
+      <Icon name="link" size={19} />
+      <input bind:value={linkText} placeholder="https://…" onkeydown={(e) => e.key === "Enter" && sendLink()} />
+      {#if linkText}<button class="x" onclick={() => (linkText = "")} aria-label="Borrar"><Icon name="close" size={16} /></button>{/if}
+    </div>
+    <div class="link-btns">
+      <button class="btn-ghost lb" onclick={pasteLink}><Icon name="clipboard" size={17} /> Pegar</button>
+      <button class="btn-main lb" onclick={sendLink} disabled={!linkText.trim() || linkBusy}>
+        {#if linkBusy}<Loader size={6} color="#fff" />{:else}<Icon name="download" size={17} /> Descargar{/if}
+      </button>
+    </div>
+  </div>
+</Sheet>
+
+<Sheet open={updatesOpen} onClose={() => (updatesOpen = false)} title="Mods con versión nueva" subtitle="Toca uno para abrir su ficha y bajar la actualización. Al instalarla, el aviso se quita solo.">
+  <div class="up-list">
+    {#each Object.values(modUpdates.list) as u}
+      <button class="up-row" onclick={() => { updatesOpen = false; openUpdate(u); }}>
+        <span class="up-dot"></span>
+        <span class="up-t"><b>{u.title}</b><small>{u.origin.type === "ports" ? "LaloCF Ports" : "GameBanana"} · {u.engine.split("/").pop()}</small></span>
+        <Icon name="chevron" size={17} />
+      </button>
+    {/each}
+  </div>
+</Sheet>
+
+{#if showWelcome && view !== "loading"}
+  <Welcome onDone={welcomeDone} {upgraded} version={updates.current} />
+{/if}
+
+<Snackbar lifted={job.active && layer?.layer !== "import"} />
 
 <style>
   .center {
@@ -547,7 +653,7 @@
     border: 1px solid var(--line);
   }
 
-  .icon-btn.spin svg {
+  .icon-btn.spin :global(svg) {
     animation: spin 0.9s linear infinite;
   }
 
@@ -613,32 +719,10 @@
     gap: 14px;
   }
 
-  .empty {
-    text-align: center;
-    padding: 36px 20px;
-    border-radius: var(--radius);
-    background: var(--card);
-    border: 1px dashed var(--line);
-  }
 
-  .empty-icon {
-    font-size: 2.4rem;
-  }
 
-  .empty h3 {
-    margin: 10px 0 6px;
-  }
 
-  .empty p {
-    margin: 0;
-    color: var(--muted);
-    line-height: 1.5;
-    font-size: 0.9rem;
-  }
 
-  .empty b {
-    color: var(--text);
-  }
 
   .add {
     margin-top: 18px;
@@ -758,7 +842,7 @@
     position: fixed;
     left: 20px;
     right: 20px;
-    bottom: calc(var(--bottom) + 76px);
+    bottom: calc(var(--bottom) + 84px);
     z-index: 6;
     display: flex;
     align-items: center;
@@ -804,45 +888,10 @@
     text-overflow: ellipsis;
   }
 
-  .toast {
-    position: fixed;
-    left: 16px;
-    right: 16px;
-    bottom: calc(var(--bottom) + 132px);
-    z-index: 40;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 12px 12px 16px;
-    border-radius: 16px;
-    background: rgba(28, 23, 41, 0.97);
-    border: 1px solid rgba(74, 222, 128, 0.4);
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
-    font-size: 0.9rem;
-  }
 
-  .toast span {
-    flex: 1;
-    min-width: 0;
-  }
 
-  .toast button {
-    flex: none;
-    padding: 8px 14px;
-    border-radius: 11px;
-    font-weight: 800;
-    color: #0b0912;
-    background: var(--ok);
-  }
 
-  .toast.error {
-    border-color: rgba(255, 107, 122, 0.55);
-    color: #fecaca;
-  }
 
-  .toast.error button {
-    background: var(--danger);
-  }
 
   .hello {
     display: flex;
@@ -872,15 +921,16 @@
 
   .quick {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr 1fr 1fr;
     gap: 10px;
     margin-top: 12px;
   }
 
   .quick button {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
     padding: 12px;
     border-radius: 18px;
     text-align: left;
@@ -921,6 +971,7 @@
     color: var(--text);
     background:
       linear-gradient(120deg, rgba(179, 136, 255, 0.16), rgba(255, 95, 176, 0.12) 60%, rgba(46, 230, 255, 0.1)) padding-box,
+      linear-gradient(#120e1b, #120e1b) padding-box,
       linear-gradient(120deg, var(--accent), var(--accent-2), var(--accent-3)) border-box;
     border: 1px solid transparent;
     position: relative;
@@ -968,22 +1019,169 @@
     font-size: 0.78rem;
   }
 
-  .empty-icon {
-    display: grid;
-    place-items: center;
-    color: var(--accent);
+
+
+  .engine-skel {
+    height: 120px;
+    border-radius: var(--radius);
   }
 
-  .empty-btn {
-    margin-top: 14px;
-    display: inline-flex;
+  .empty-p {
+    margin: 0 auto;
+    max-width: 330px;
+    color: var(--muted);
+    line-height: 1.5;
+    font-size: 0.88rem;
+  }
+
+  .empty-p b {
+    color: var(--text);
+  }
+
+  .updates {
+    width: 100%;
+    margin-top: 10px;
+    display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 11px 16px;
-    border-radius: 14px;
-    font-weight: 800;
+    gap: 12px;
+    padding: 13px 14px;
+    border-radius: 20px;
+    text-align: left;
+    background: rgba(46, 230, 255, 0.07);
+    border: 1px solid rgba(46, 230, 255, 0.35);
+  }
+
+  .up-ico {
+    width: 40px;
+    height: 40px;
+    flex: none;
+    border-radius: 13px;
+    display: grid;
+    place-items: center;
     color: #0b0912;
-    background: linear-gradient(120deg, var(--accent-3), var(--accent));
+    background: linear-gradient(135deg, var(--accent-3), var(--accent));
+    animation: pulse-up 2.4s ease-in-out infinite;
+  }
+
+  @keyframes pulse-up {
+    50% {
+      box-shadow: 0 0 0 8px rgba(46, 230, 255, 0);
+      transform: scale(1.06);
+    }
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 rgba(46, 230, 255, 0.4);
+    }
+  }
+
+  .up-txt {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .up-txt b {
+    display: block;
+  }
+
+  .up-txt small {
+    color: var(--muted);
+    font-size: 0.76rem;
+  }
+
+  .up-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .up-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    border-radius: 16px;
+    text-align: left;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--line);
+  }
+
+  .up-dot {
+    width: 10px;
+    height: 10px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--accent-3);
+    box-shadow: 0 0 10px var(--accent-3);
+  }
+
+  .up-t {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .up-t b,
+  .up-t small {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .up-t small {
+    color: var(--muted);
+    font-size: 0.75rem;
+  }
+
+  .link-sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .link-field {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 12px;
+    border-radius: 16px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--line);
+  }
+
+  .link-field:focus-within {
+    border-color: var(--accent);
+  }
+
+  .link-field input {
+    flex: 1;
+    min-width: 0;
+    padding: 14px 0;
+    background: none;
+    border: none;
+    outline: none;
+    color: var(--text);
+  }
+
+  .link-field .x {
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+  }
+
+  .link-btns {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr;
+    gap: 10px;
+  }
+
+  .lb {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 14px;
+    border-radius: 15px;
   }
 
   .extra button {
@@ -992,12 +1190,6 @@
     color: var(--muted);
   }
 
-  .toast :global(.ico) {
-    color: var(--ok);
-  }
 
-  .toast.error :global(.ico) {
-    color: var(--danger);
-  }
 </style>
 

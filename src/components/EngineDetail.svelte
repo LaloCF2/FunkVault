@@ -14,6 +14,15 @@
   import Sheet from "./Sheet.svelte";
   import EnginePicker from "./EnginePicker.svelte";
   import Icon from "./Icon.svelte";
+  import SwipeRow from "./SwipeRow.svelte";
+  import Loader from "./Loader.svelte";
+  import Empty from "./Empty.svelte";
+  import { longPress, pullRefresh } from "../lib/gestures.js";
+  import { haptic } from "../lib/haptics.js";
+  import { removeMod, removeMods } from "../lib/trash.js";
+  import { creatorOn } from "../lib/creator.svelte.js";
+  import { updateFor, openUpdate, modUpdates } from "../lib/modupdates.svelte.js";
+  import { onProgress } from "../lib/api.js";
 
   let { engine, onClose } = $props();
 
@@ -27,6 +36,92 @@
     onClose?.();
   }
   $effect(() => onBack(close));
+
+  // ---------- Selección múltiple (mantener presionado) ----------
+  let selecting = $state(false);
+  let picked = $state([]); // uids
+  let batchBusy = $state(false);
+
+  $effect(() => {
+    if (selecting) return onBack(() => exitSelect());
+  });
+
+  function startSelect(mod) {
+    selecting = true;
+    picked = [mod.uid];
+  }
+
+  function exitSelect() {
+    selecting = false;
+    picked = [];
+  }
+
+  function pickToggle(mod) {
+    haptic();
+    picked = picked.includes(mod.uid) ? picked.filter((u) => u !== mod.uid) : [...picked, mod.uid];
+    if (!picked.length) exitSelect();
+  }
+
+  function pickAll() {
+    haptic();
+    picked = picked.length === filtered.length ? [] : filtered.map((m) => m.uid);
+    if (!picked.length) exitSelect();
+  }
+
+  let pickedMods = $derived(mods.filter((m) => picked.includes(m.uid)));
+
+  async function batchToggle(enable) {
+    batchBusy = true;
+    let n = 0;
+    for (const mod of pickedMods) {
+      if (mod.enabled === enable) continue;
+      if (enable) {
+        const c = modCompat(mod);
+        if (c?.level === "bad") {
+          warnIncompatible(mod, "activar", info.fullName, c);
+          if (app.settings.blockIncompatible) continue;
+        }
+      }
+      try {
+        await api.toggleMod(engine.path, folder, mod.id, enable, mod.in_disabled);
+        mod.enabled = enable;
+        if (enable) mod.in_disabled = false;
+        n++;
+      } catch (e) {
+        toast(errorText(e), "error");
+      }
+    }
+    batchBusy = false;
+    haptic("confirm");
+    toast(`${n} mod(s) ${enable ? "activados" : "desactivados"}`);
+    exitSelect();
+    scan(true);
+  }
+
+  async function batchDelete() {
+    const list = [...pickedMods];
+    if (!list.length) return;
+    if (!app.settings.useTrash && app.settings.confirmDelete && !confirmBatch) {
+      confirmBatch = true;
+      return;
+    }
+    confirmBatch = false;
+    batchBusy = true;
+    await removeMods(engine, folder, list, {
+      after: () => {
+        mods = mods.filter((m) => !list.includes(m));
+        scan(true);
+      },
+      undone: () => {
+        load();
+        scan(true);
+      },
+    });
+    batchBusy = false;
+    exitSelect();
+  }
+
+  let confirmBatch = $state(false);
 
   const levelIco = { ok: "check", warn: "alert", bad: "close", unknown: "info" };
 
@@ -79,7 +174,7 @@
   let auditError = $state("");
 
   let info = $derived(engineInfo(engine));
-  let folder = $state(engine.folders[0]?.name || "mods");
+  let folder = $state(untrack(() => engine.folders[0]?.name) || "mods");
   let mods = $state([]);
   let hidden = $state([]);
   let usesList = $state(false);
@@ -87,7 +182,8 @@
   let loading = $state(true);
   let busyId = $state("");
   let query = $state("");
-  let filter = $state("all"); // all | on | off
+  let filter = $state("all"); // all | on | off | updates | bad
+  let listEl = $state(null);
 
   // Hojas inferiores
   let actionMod = $state(null);
@@ -113,8 +209,21 @@
       const q = query.trim().toLowerCase();
       if (filter === "on" && !m.enabled) return false;
       if (filter === "off" && m.enabled) return false;
-      return !q || m.title.toLowerCase().includes(q) || m.id.toLowerCase().includes(q);
+      if (filter === "updates" && !updateFor(engine.path, folder, m.id)) return false;
+      if (filter === "bad" && modCompat(m)?.level !== "bad") return false;
+      return !q || m.title.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || (m.description || "").toLowerCase().includes(q);
     })
+  );
+  let updCount = $derived(modUpdates.list && mods.filter((m) => updateFor(engine.path, folder, m.id)).length);
+  let badCount = $derived(mods.filter((m) => modCompat(m)?.level === "bad").length);
+  let chips = $derived(
+    [
+      { id: "all", label: "Todos", n: mods.length },
+      { id: "on", label: "Activos", n: mods.filter((m) => m.enabled).length, c: "var(--ok)" },
+      { id: "off", label: "Apagados", n: mods.filter((m) => !m.enabled).length, c: "var(--muted)" },
+      updCount && { id: "updates", label: "Con actualización", n: updCount, c: "var(--accent-3)" },
+      badCount && { id: "bad", label: "No compatibles", n: badCount, c: "var(--danger)" },
+    ].filter(Boolean)
   );
   let activeCount = $derived(mods.filter((m) => m.enabled).length);
   let candidates = $derived(app.appsLoaded ? suggestedApps(engine) : []);
@@ -225,7 +334,8 @@
 
   function askDelete(mod) {
     actionMod = null;
-    if (app.settings.confirmDelete) confirmMod = mod;
+    // Con papelera no hace falta preguntar: se puede deshacer.
+    if (app.settings.confirmDelete && !app.settings.useTrash) confirmMod = mod;
     else {
       confirmMod = mod;
       doDelete();
@@ -238,14 +348,160 @@
     if (!mod) return;
     busyId = mod.id;
     try {
-      await api.deleteMod(engine.path, folder, mod.id, mod.in_disabled);
-      mods = mods.filter((m) => m !== mod);
-      toast(`Borrado: ${mod.title}`);
-      scan(true);
+      await removeMod(engine, folder, mod, {
+        after: () => {
+          mods = mods.filter((m) => m !== mod);
+          scan(true);
+        },
+        undone: () => {
+          load();
+          scan(true);
+        },
+      });
     } catch (e) {
       toast(errorText(e), "error");
     }
     busyId = "";
+  }
+
+  // ---------- Modo creador ----------
+  let packMod = $state(null);
+  let pack = $state({ name: "", description: "", color: "#b388ff", restart: false, runsGlobally: false, extra: {} });
+  let packBusy = $state(false);
+  let packRaw = $state("");
+
+  function rgbToHex(c) {
+    if (!Array.isArray(c) || c.length < 3) return "#b388ff";
+    return "#" + c.slice(0, 3).map((v) => Math.max(0, Math.min(255, Number(v) || 0)).toString(16).padStart(2, "0")).join("");
+  }
+  function hexToRgb(h) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(h || "");
+    if (!m) return [179, 136, 255];
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  async function openPack(mod) {
+    actionMod = null;
+    packMod = mod;
+    packBusy = true;
+    try {
+      packRaw = await api.readPack(modPath(mod));
+      let j = {};
+      try {
+        j = packRaw ? JSON.parse(packRaw.replace(/,\s*([}\]])/g, "$1")) : {};
+      } catch {
+        j = {};
+        toast("El pack.json tenía errores; se va a guardar uno nuevo", "error");
+      }
+      const { name = "", description = "", color, restart = false, runsGlobally = false, ...extra } = j;
+      pack = { name: String(name || mod.title || ""), description: String(description || ""), color: rgbToHex(color), restart: Boolean(restart), runsGlobally: Boolean(runsGlobally), extra };
+    } catch (e) {
+      toast(errorText(e), "error");
+      packMod = null;
+    }
+    packBusy = false;
+  }
+
+  async function savePack() {
+    const mod = packMod;
+    packBusy = true;
+    const out = { ...pack.extra, name: pack.name.trim() || mod.id, description: pack.description.trim(), color: hexToRgb(pack.color), restart: pack.restart, runsGlobally: pack.runsGlobally };
+    try {
+      await api.writePack(modPath(mod), JSON.stringify(out));
+      mod.title = out.name;
+      mod.description = out.description;
+      haptic("confirm");
+      toast("pack.json guardado");
+      packMod = null;
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    packBusy = false;
+  }
+
+  // Comparar dos versiones
+  let cmpMod = $state(null);
+  let cmpOther = $state("");
+  let cmpResult = $state(null);
+  let cmpBusy = $state(false);
+  let cmpList = $state([]); // [{ path, label }]
+
+  async function openCompare(mod) {
+    actionMod = null;
+    cmpMod = mod;
+    cmpOther = "";
+    cmpResult = null;
+    cmpList = [];
+    // Todos los mods de todos los motores (menos este)
+    const out = [];
+    for (const e of app.engines) {
+      for (const f of e.folders) {
+        if (!f.exists) continue;
+        const r = await api.listMods(e.path, f.name).catch(() => null);
+        for (const m of r?.mods || []) {
+          const p = `${e.path}/${m.in_disabled ? "disabled-" + f.name : f.name}/${m.id}`;
+          if (p === modPath(mod)) continue;
+          out.push({ path: p, label: `${m.title} · ${engineInfo(e).fullName}`, same: m.title.toLowerCase() === mod.title.toLowerCase() || m.id.toLowerCase().startsWith(mod.id.toLowerCase().slice(0, 5)) });
+        }
+      }
+    }
+    cmpList = out.sort((a, b) => Number(b.same) - Number(a.same) || a.label.localeCompare(b.label));
+    if (cmpList[0]?.same) cmpOther = cmpList[0].path;
+  }
+
+  async function runCompare() {
+    if (!cmpOther) return;
+    cmpBusy = true;
+    try {
+      // "Antes" = el otro, "ahora" = este mod
+      cmpResult = await api.compareMods(cmpOther, modPath(cmpMod));
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    cmpBusy = false;
+  }
+
+  // Comprimir PNG
+  let pngMod = $state(null);
+  let pngBusy = $state(false);
+  let pngProg = $state({ done: 0, total: 0 });
+  let pngResult = $state(null);
+  let pngOk = $state(true);
+  let pngId = "";
+
+  async function openPng(mod) {
+    actionMod = null;
+    pngMod = mod;
+    pngResult = null;
+    pngProg = { done: 0, total: 0 };
+    pngOk = await api.pngAvailable();
+  }
+
+  async function runPng() {
+    pngBusy = true;
+    pngId = "png-" + Date.now();
+    const stop = await onProgress((p) => {
+      if (p.id === pngId) pngProg = { done: p.done, total: p.total };
+    });
+    try {
+      const safe = pngMod.id.replace(/[\\/:*?"<>|]/g, "_");
+      pngResult = await api.optimizePngs(pngId, modPath(pngMod), `${dirs().backups}/PNG originales/${safe}`);
+      haptic("confirm");
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    stop?.();
+    pngBusy = false;
+  }
+
+  async function prepareSprite(mod, rel) {
+    try {
+      const dest = await api.copyForEdit(modPath(mod), rel, dirs().toEdit);
+      toast(`Copiado a ${dest.split("/").slice(-2).join("/")}: elígelo en Spritesheet Generator`, "ok", { label: "Abrir", run: () => api.openUrl(WEB.spritesheet) });
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
   }
 
   function openTransfer(mod, copy) {
@@ -375,7 +631,7 @@
     toast(`Comprimiendo ${mod.title}…`);
     try {
       const out = await api.exportMod(modPath(mod), dirs().exports);
-      const ficha = app.settings.creatorMode && app.settings.exportSheet;
+      const ficha = creatorOn() && app.settings.exportSheet;
       if (ficha) await writeFicha(mod).catch((e) => toast("Ficha: " + errorText(e), "error"));
       toast(ficha ? "Exportado con ficha (copiada al portapapeles)" : "Guardado en FunkVault/Exportados", "ok", {
         label: "Compartir",
@@ -521,53 +777,85 @@
     </div>
   {/if}
 
-  <div class="toolbar">
-    <div class="search">
-      <Icon name="search" size={18} />
-      <input placeholder="Buscar mod…" bind:value={query} />
+  {#if selecting}
+    <div class="selbar" in:fly={{ y: -10, duration: motion(250) }}>
+      <button class="sb-x" onclick={exitSelect} aria-label="Salir de la selección"><Icon name="close" size={20} /></button>
+      <b>{picked.length} seleccionado(s)</b>
+      <button class="sb-all" onclick={pickAll}><Icon name="checkAll" size={18} /> {picked.length === filtered.length ? "Ninguno" : "Todos"}</button>
     </div>
-    <div class="seg">
-      <button class:on={filter === "all"} onclick={() => (filter = "all")}>Todos</button>
-      <button class:on={filter === "on"} onclick={() => (filter = "on")}>On</button>
-      <button class:on={filter === "off"} onclick={() => (filter = "off")}>Off</button>
+  {:else}
+    <div class="toolbar">
+      <div class="search">
+        <Icon name="search" size={18} />
+        <input placeholder="Buscar mod…" bind:value={query} />
+        {#if query}<button class="x" onclick={() => (query = "")} aria-label="Quitar búsqueda"><Icon name="close" size={15} /></button>{/if}
+      </div>
     </div>
-  </div>
+    <div class="chips-row">
+      {#each chips as c (c.id)}
+        <button class="chip" class:on={filter === c.id} style={c.c ? `--chip:${c.c}` : ""} onclick={() => { filter = c.id; haptic(); }}>{c.label} <i>{c.n}</i></button>
+      {/each}
+    </div>
+  {/if}
 
-  <div class="list">
+  <div class="list" use:pullRefresh={{ onRefresh: async () => { await load(); scan(true); }, scroller: listEl }} bind:this={listEl}>
     {#if loading}
       {#each [0, 1, 2, 3] as i}
         <div class="skel row-skel" style="animation-delay:{i * 90}ms"></div>
       {/each}
     {:else}
       {#if filtered.length === 0}
-        <div class="empty" in:fade={{ duration: motion(250) }}>
-          {query ? "No hay mods con ese nombre." : filter !== "all" ? "No hay mods en este filtro." : `No hay mods en ${folder}/ todavía.`}
+        <div in:fade={{ duration: motion(250) }}>
+          {#if query || filter !== "all"}
+            <Empty compact icon="search" title="Nada por aquí" text={query ? "No hay mods con ese nombre." : "No hay mods en este filtro."} action={{ label: "Ver todos", run: () => { query = ""; filter = "all"; } }} />
+          {:else}
+            <Empty icon="puzzle" title={`No hay mods en ${folder}/`} text="Bájalos desde Explorar o pega un enlace con el botón +." />
+          {/if}
         </div>
       {/if}
       {#each filtered as mod, i (mod.uid)}
-        <div class="mod" class:off={!mod.enabled} animate:flip={{ duration: motion(320) }} in:fly={{ y: 16, duration: motion(350), delay: motion(Math.min(i, 8) * 30) }} out:slide={{ duration: motion(250) }}>
-          {#if canOrder && filter === "all" && !query}<span class="prio">{i + 1}</span>{/if}
-          <button class="mod-main" onclick={() => (actionMod = mod)}>
-            {#if mod.icon}
-              <img class="mod-icon" src={mod.icon} alt="" />
-            {:else}
-              <div class="mod-icon letter">{mod.title.slice(0, 1).toUpperCase()}</div>
-            {/if}
-            <div class="mod-info">
-              <div class="mod-name">{mod.title}</div>
-              <div class="mod-sub">
-                {#if compatLabel(mod)}
-                  <span class="tag {modCompat(mod)?.level || ''}">{#if modCompat(mod) && modCompat(mod).level !== "ok"}<Icon name={levelIco[modCompat(mod).level]} size={11} stroke={3} />{/if}{compatLabel(mod)}</span>
+        {@const upd = updateFor(engine.path, folder, mod.id)}
+        {@const isPicked = picked.includes(mod.uid)}
+        <div animate:flip={{ duration: motion(320) }} in:fly={{ y: 16, duration: motion(350), delay: motion(Math.min(i, 8) * 30) }} out:slide={{ duration: motion(250) }}>
+          <SwipeRow
+            disabled={selecting}
+            right={{ icon: "power", label: mod.enabled ? "Apagar" : "Activar", color: mod.enabled ? "#a49dbf" : "var(--ok)", run: () => toggle(mod) }}
+            left={{ icon: "trash", label: app.settings.useTrash ? "A la papelera" : "Borrar", color: "var(--danger)", run: () => askDelete(mod), remove: app.settings.useTrash }}
+          >
+            <div class="mod" class:off={!mod.enabled} class:picked={isPicked} class:selecting use:longPress={() => (selecting ? pickToggle(mod) : startSelect(mod))}>
+              {#if selecting}
+                <span class="check" class:on={isPicked}>{#if isPicked}<Icon name="check" size={15} stroke={3} />{/if}</span>
+              {:else if canOrder && filter === "all" && !query}<span class="prio">{i + 1}</span>{/if}
+              <button class="mod-main" onclick={() => (selecting ? pickToggle(mod) : (actionMod = mod))}>
+                {#if mod.icon}
+                  <img class="mod-icon" src={mod.icon} alt="" />
+                {:else}
+                  <div class="mod-icon letter">{mod.title.slice(0, 1).toUpperCase()}</div>
                 {/if}
-                {#if mod.description}<span class="desc">{mod.description}</span>{:else if mod.title !== mod.id}<span class="desc">{mod.id}</span>{/if}
-              </div>
+                <div class="mod-info">
+                  <div class="mod-name">{mod.title}</div>
+                  <div class="mod-sub">
+                    {#if upd}<span class="tag upd"><Icon name="sparkle" size={11} stroke={2.6} />Nueva versión</span>{/if}
+                    {#if compatLabel(mod)}
+                      <span class="tag {modCompat(mod)?.level || ''}">{#if modCompat(mod) && modCompat(mod).level !== "ok"}<Icon name={levelIco[modCompat(mod).level]} size={11} stroke={3} />{/if}{compatLabel(mod)}</span>
+                    {/if}
+                    {#if mod.description}<span class="desc">{mod.description}</span>{:else if mod.title !== mod.id}<span class="desc">{mod.id}</span>{/if}
+                  </div>
+                </div>
+              </button>
+              {#if !selecting}
+                <button class="switch" class:on={mod.enabled} onclick={() => toggle(mod)} disabled={busyId === mod.id} aria-label={mod.enabled ? "Desactivar" : "Activar"}>
+                  <span></span>
+                </button>
+              {/if}
             </div>
-          </button>
-          <button class="switch" class:on={mod.enabled} onclick={() => toggle(mod)} disabled={busyId === mod.id} aria-label={mod.enabled ? "Desactivar" : "Activar"}>
-            <span></span>
-          </button>
+          </SwipeRow>
         </div>
       {/each}
+
+      {#if mods.length > 1 && !selecting && filtered.length > 0}
+        <p class="tip"><Icon name="hand" size={14} /> Desliza para prender o borrar · Mantén presionado para elegir varios</p>
+      {/if}
 
       {#if hidden.length}
         <button class="hidden-note" onclick={() => (showHidden = !showHidden)}>
@@ -582,6 +870,15 @@
       {/if}
     {/if}
   </div>
+
+  {#if selecting}
+    <div class="batch" in:fly={{ y: 80, duration: motion(320) }} out:fly={{ y: 80, duration: motion(200) }}>
+      <button onclick={() => batchToggle(true)} disabled={batchBusy || !picked.length}><Icon name="power" size={19} /><span>Activar</span></button>
+      <button onclick={() => batchToggle(false)} disabled={batchBusy || !picked.length}><Icon name="pause" size={19} /><span>Apagar</span></button>
+      <button class="del" onclick={batchDelete} disabled={batchBusy || !picked.length}><Icon name="trash" size={19} /><span>Borrar</span></button>
+      {#if batchBusy}<span class="bb-load"><Loader size={6} /></span>{/if}
+    </div>
+  {/if}
 </div>
 
 <!-- Acciones de un mod -->
@@ -604,12 +901,22 @@
         <button onclick={() => openTransfer(actionMod, false)}><i><Icon name="move" size={18} /></i>Mover a otro motor</button>
         <button onclick={() => openTransfer(actionMod, true)}><i><Icon name="copy" size={18} /></i>Copiar a otro motor</button>
       </div>
-      <button onclick={() => exportMod(actionMod)}><i><Icon name="box" size={18} /></i>Exportar como .zip{app.settings.creatorMode && app.settings.exportSheet ? " + ficha" : ""}</button>
-      <button onclick={() => openRepair(actionMod)}><i><Icon name="shield" size={18} /></i>Revisar y reparar archivos</button>
-      {#if app.settings.creatorMode}
-        <button onclick={() => openAudit(actionMod)}><i><Icon name="wand" size={18} /></i>Revisar optimización</button>
+      <button onclick={() => exportMod(actionMod)}><i><Icon name="box" size={18} /></i>Exportar como .zip{creatorOn() && app.settings.exportSheet ? " + ficha" : ""}</button>
+      {#if updateFor(engine.path, folder, actionMod.id)}
+        {@const u = updateFor(engine.path, folder, actionMod.id)}
+        <button class="accent-text" onclick={() => { actionMod = null; openUpdate(u); }}><i><Icon name="sparkle" size={18} /></i>Bajar la versión nueva</button>
       {/if}
-      <button class="danger-text" onclick={() => askDelete(actionMod)}><i><Icon name="trash" size={18} /></i>Borrar</button>
+      <button onclick={() => openRepair(actionMod)}><i><Icon name="shield" size={18} /></i>Revisar y reparar archivos</button>
+      {#if creatorOn()}
+        <p class="menu-label"><Icon name="wand" size={13} /> Modo creador</p>
+        <button onclick={() => openAudit(actionMod)}><i><Icon name="wand" size={18} /></i>Revisar optimización</button>
+        <button onclick={() => openPack(actionMod)}><i><Icon name="edit" size={18} /></i>Editar pack.json</button>
+        <div class="row2">
+          <button onclick={() => openCompare(actionMod)}><i><Icon name="compare" size={18} /></i>Comparar versiones</button>
+          <button onclick={() => openPng(actionMod)}><i><Icon name="compress" size={18} /></i>Comprimir PNG</button>
+        </div>
+      {/if}
+      <button class="danger-text" onclick={() => askDelete(actionMod)}><i><Icon name="trash" size={18} /></i>{app.settings.useTrash ? "Mandar a la papelera" : "Borrar"}</button>
     </div>
   {/if}
 </Sheet>
@@ -622,6 +929,106 @@
     <button class="btn ghost" onclick={() => (renameMod = null)}>Cancelar</button>
     <button class="btn btn-main" onclick={doRename}>Guardar</button>
   </div>
+</Sheet>
+
+<!-- Borrar varios -->
+<Sheet open={confirmBatch} onClose={() => (confirmBatch = false)} title={`¿Borrar ${picked.length} mod(s)?`}>
+  <p class="sheet-sub">La papelera está apagada: se borran para siempre.</p>
+  <div class="row">
+    <button class="btn ghost" onclick={() => (confirmBatch = false)}>Cancelar</button>
+    <button class="btn danger" onclick={batchDelete}>Borrar</button>
+  </div>
+</Sheet>
+
+<!-- Editar pack.json (Modo creador) -->
+<Sheet open={Boolean(packMod)} onClose={() => (packMod = null)} title="Editar pack.json">
+  {#if packMod}
+    <div class="pack-prev" style="--pc:{pack.color}">
+      {#if packMod.icon}<img src={packMod.icon} alt="" />{:else}<div class="letter">{(pack.name || packMod.id).slice(0, 1).toUpperCase()}</div>{/if}
+      <div>
+        <b>{pack.name || packMod.id}</b>
+        <small>{pack.description || "Sin descripción"}</small>
+      </div>
+    </div>
+    {#if packBusy && !pack.name}
+      <div class="loading-apps"><Loader /></div>
+    {:else}
+      <p class="label">Nombre (se ve en el menú de mods)</p>
+      <input class="field" bind:value={pack.name} placeholder={packMod.id} />
+      <p class="label">Descripción</p>
+      <textarea class="field area" bind:value={pack.description} rows="3" placeholder="Port por…"></textarea>
+      <p class="label">Color del menú</p>
+      <div class="color-row">
+        <input type="color" bind:value={pack.color} />
+        <span>{pack.color.toUpperCase()}</span>
+      </div>
+      <label class="check-row"><input type="checkbox" bind:checked={pack.restart} /> Reiniciar el juego al activarlo (restart)</label>
+      <label class="check-row"><input type="checkbox" bind:checked={pack.runsGlobally} /> Scripts globales (runsGlobally)</label>
+      <button class="btn btn-main full" onclick={savePack} disabled={packBusy}>{packBusy ? "Guardando…" : "Guardar pack.json"}</button>
+      <p class="sheet-sub">Se guarda una copia del anterior como pack.json.bak. Otros campos que tenga se respetan.</p>
+    {/if}
+  {/if}
+</Sheet>
+
+<!-- Comparar versiones (Modo creador) -->
+<Sheet open={Boolean(cmpMod)} onClose={() => (cmpMod = null)} title="Comparar versiones">
+  {#if cmpMod}
+    <p class="sheet-sub">Qué cambió entre otra copia del mod (antes) y «{cmpMod.title}» (ahora).</p>
+    {#if !cmpList.length}
+      <div class="loading-apps"><Loader label="Buscando mods…" /></div>
+    {:else}
+      <p class="label">Comparar con</p>
+      <select class="field" bind:value={cmpOther}>
+        <option value="">Elige el mod de antes…</option>
+        {#each cmpList as o}<option value={o.path}>{o.label}</option>{/each}
+      </select>
+      <button class="btn btn-main full" onclick={runCompare} disabled={!cmpOther || cmpBusy}>
+        {#if cmpBusy}<Loader size={6} color="#fff" />{:else}<Icon name="compare" size={17} /> Comparar{/if}
+      </button>
+    {/if}
+    {#if cmpResult}
+      <div class="audit-grid" transition:slide={{ duration: motion(220) }}>
+        <div><b class="g">{cmpResult.added.length}</b><small>nuevos</small></div>
+        <div><b class="y">{cmpResult.changed.length}</b><small>cambiados</small></div>
+        <div><b class="r">{cmpResult.removed.length}</b><small>quitados</small></div>
+        <div><b>{formatBytes(cmpResult.size_b)}</b><small>antes {formatBytes(cmpResult.size_a)}</small></div>
+      </div>
+      <div class="issues">
+        {#each cmpResult.added.slice(0, 60) as f}<div class="issue ok-i"><Icon name="plus" size={15} stroke={2.6} /><span><b>{f.path}</b><small>Nuevo · {formatBytes(f.size_b)}</small></span></div>{/each}
+        {#each cmpResult.changed.slice(0, 60) as f}<div class="issue warn"><Icon name="edit" size={15} stroke={2.4} /><span><b>{f.path}</b><small>{formatBytes(f.size_a)} → {formatBytes(f.size_b)}</small></span></div>{/each}
+        {#each cmpResult.removed.slice(0, 60) as f}<div class="issue bad"><Icon name="close" size={15} stroke={2.6} /><span><b>{f.path}</b><small>Ya no está · {formatBytes(f.size_a)}</small></span></div>{/each}
+        {#if !cmpResult.added.length && !cmpResult.changed.length && !cmpResult.removed.length}
+          <p class="sheet-sub good"><Icon name="check" size={16} /> Son iguales ({cmpResult.same} archivos).</p>
+        {/if}
+      </div>
+    {/if}
+  {/if}
+</Sheet>
+
+<!-- Comprimir PNG (Modo creador) -->
+<Sheet open={Boolean(pngMod)} onClose={() => !pngBusy && (pngMod = null)} title="Comprimir PNG">
+  {#if pngMod}
+    <p class="sheet-sub">Recomprime las imágenes de «{pngMod.title}» sin perder calidad (mismo tamaño y colores). Los originales se guardan en FunkVault/Respaldos/PNG originales.</p>
+    {#if !pngOk}
+      <p class="sheet-sub bad"><Icon name="alert" size={15} /> Esta compilación no trae el compresor de PNG.</p>
+    {:else if pngResult}
+      <div class="audit-grid">
+        <div><b>{pngResult.improved}</b><small>de {pngResult.files} PNG</small></div>
+        <div><b>{formatBytes(pngResult.before)}</b><small>antes</small></div>
+        <div><b class="g">{formatBytes(pngResult.after)}</b><small>ahora</small></div>
+        <div><b class="g">{pngResult.before ? Math.round((1 - pngResult.after / pngResult.before) * 100) : 0}%</b><small>menos</small></div>
+      </div>
+      <p class="sheet-sub good"><Icon name="check" size={16} /> Listo. Pruébalo en el juego; si algo se ve raro, regresa los originales desde Respaldos.</p>
+    {:else}
+      {#if pngBusy}
+        <div class="prog"><i style="width:{pngProg.total ? (pngProg.done / pngProg.total) * 100 : 3}%"></i></div>
+        <p class="sheet-sub center">{pngProg.done} de {pngProg.total || "…"} imágenes · puede tardar unos minutos</p>
+      {/if}
+      <button class="btn btn-main full" onclick={runPng} disabled={pngBusy}>
+        {#if pngBusy}<Loader size={6} color="#fff" />{:else}<Icon name="compress" size={17} /> Comprimir ahora{/if}
+      </button>
+    {/if}
+  {/if}
 </Sheet>
 
 <!-- Borrar -->
@@ -719,7 +1126,7 @@
 <!-- Elegir app -->
 <Sheet open={pickerOpen} onClose={() => (pickerOpen = false)} title="¿Qué app usa esta carpeta?">
   {#if app.appsLoading || !app.appsLoaded}
-    <div class="loading-apps"><div class="spin"></div> Leyendo apps instaladas…</div>
+    <div class="loading-apps"><Loader label="Leyendo apps instaladas…" /></div>
   {:else}
     <div class="apps">
       <button class="app-row" onclick={() => pick(null)}>
@@ -762,11 +1169,11 @@
 <!-- Revisar y reparar -->
 <Sheet open={Boolean(repairMod)} onClose={() => (repairMod = null)} title="Revisar y reparar">
   {#if repairMod}
-    <p class="sheet-sub">{repairMod.title}: busca archivos dañados, JSON con errores, scripts Lua con fallas comunes (!=, &&, ||, comentarios //) y XML sin cerrar.</p>
+    <p class="sheet-sub">{repairMod.title}: revisa imágenes y audios dañados, JSON, scripts Lua (con el mismo revisor de LuaJIT que usa Psych), HScript y XML. Solo arregla si el archivo queda bien de verdad.</p>
     {#if repairError}
       <p class="sheet-sub bad">{repairError}</p>
     {:else if !repair}
-      <div class="loading-apps"><div class="spin"></div> Revisando {repairBusy ? "archivos…" : ""}</div>
+      <div class="loading-apps"><Loader label="Revisando archivos…" /></div>
     {:else}
       <div class="audit-grid">
         <div><b>{repair.checked}</b><small>revisados de {repair.files}</small></div>
@@ -803,7 +1210,7 @@
     {#if auditError}
       <p class="sheet-sub bad">{auditError}</p>
     {:else if !audit}
-      <div class="loading-apps"><div class="spin"></div> Revisando archivos…</div>
+      <div class="loading-apps"><Loader label="Revisando archivos…" /></div>
     {:else}
       <div class="audit-grid">
         <div><b>{formatBytes(audit.size)}</b><small>{audit.files} archivos</small></div>
@@ -817,6 +1224,9 @@
             <div class="issue {it.level}">
               <Icon name={issueIco[it.level] || "info"} size={16} stroke={2.6} />
               <span><b>{it.path}</b><small>{it.text}</small></span>
+              {#if /\.png$/i.test(it.path)}
+                <button class="mini-act" onclick={() => prepareSprite(auditMod, it.path)} aria-label="Preparar para Spritesheet Generator"><Icon name="external" size={15} /></button>
+              {/if}
             </div>
           {/each}
         </div>
@@ -826,6 +1236,7 @@
       <button class="btn ghost full" onclick={() => api.openUrl(WEB.spritesheet)}>
         <Icon name="external" size={17} /> Optimizar en Spritesheet Generator
       </button>
+      <p class="sheet-sub">Toca <Icon name="external" size={12} /> en una imagen: se copian el PNG y su XML a FunkVault/Para editar para elegirlos rápido en la web.</p>
     {/if}
   {/if}
 </Sheet>
@@ -1034,25 +1445,273 @@
     padding: 12px 0;
   }
 
-  .seg {
-    display: flex;
-    padding: 3px;
-    border-radius: 14px;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid var(--line);
-  }
-
-  .seg button {
-    padding: 0 10px;
-    border-radius: 11px;
-    font-size: 0.78rem;
-    font-weight: 700;
+  .search .x {
+    display: grid;
+    place-items: center;
     color: var(--muted);
   }
 
-  .seg button.on {
-    background: var(--c);
+  .chips-row {
+    position: relative;
+    margin-top: 10px;
+  }
+
+  .chip.on {
+    --chip: var(--c);
+  }
+
+  .selbar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--c) 18%, #110e1a);
+    border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+  }
+
+  .selbar b {
+    flex: 1;
+  }
+
+  .sb-x,
+  .sb-all {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 11px;
+    border-radius: 12px;
+    font-weight: 700;
+    font-size: 0.85rem;
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .check {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    border: 2px solid rgba(255, 255, 255, 0.25);
+    transition: background 0.2s, border-color 0.2s, transform 0.3s var(--spring);
+  }
+
+  .check.on {
     color: #0b0912;
+    background: var(--c);
+    border-color: var(--c);
+    transform: scale(1.1);
+  }
+
+  .mod.selecting {
+    opacity: 1;
+  }
+
+  .mod.picked {
+    border-color: var(--c) !important;
+    background: color-mix(in srgb, var(--c) 16%, #110e1a) !important;
+  }
+
+  .tag.upd {
+    color: #0b0912;
+    background: var(--accent-3);
+  }
+
+  .tip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    margin: 6px 0 0;
+    font-size: 0.72rem;
+    color: rgba(164, 157, 191, 0.75);
+    text-align: center;
+  }
+
+  .batch {
+    position: absolute;
+    left: 14px;
+    right: 14px;
+    bottom: calc(var(--bottom) + 8px);
+    z-index: 4;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    padding: 7px;
+    border-radius: 22px;
+    background: rgba(24, 19, 36, 0.96);
+    border: 1px solid var(--line);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+  }
+
+  .batch button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 9px 4px;
+    border-radius: 15px;
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .batch button:disabled {
+    opacity: 0.45;
+  }
+
+  .batch .del {
+    color: var(--danger);
+    background: rgba(255, 107, 122, 0.1);
+  }
+
+  .bb-load {
+    position: absolute;
+    top: -26px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: var(--c);
+  }
+
+  .menu-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 4px 0;
+    font-size: 0.7rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    color: var(--accent);
+  }
+
+  .accent-text {
+    color: var(--accent-3) !important;
+  }
+
+  .pack-prev {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    margin-bottom: 6px;
+    border-radius: 16px;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--pc) 35%, transparent), rgba(255, 255, 255, 0.03));
+    border: 1px solid color-mix(in srgb, var(--pc) 55%, transparent);
+    transition: background 0.3s, border-color 0.3s;
+  }
+
+  .pack-prev img,
+  .pack-prev .letter {
+    width: 50px;
+    height: 50px;
+    border-radius: 14px;
+    flex: none;
+    object-fit: cover;
+  }
+
+  .pack-prev b,
+  .pack-prev small {
+    display: block;
+  }
+
+  .pack-prev small {
+    color: var(--muted);
+    font-size: 0.78rem;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .area {
+    resize: vertical;
+    min-height: 74px;
+    font: inherit;
+    user-select: text;
+  }
+
+  .color-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .color-row input {
+    width: 54px;
+    height: 40px;
+    padding: 0;
+    border: none;
+    border-radius: 12px;
+    background: none;
+  }
+
+  .color-row span {
+    font-family: monospace;
+    color: var(--muted);
+  }
+
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 12px;
+    font-size: 0.88rem;
+  }
+
+  .check-row input {
+    width: 20px;
+    height: 20px;
+    accent-color: var(--accent);
+  }
+
+  b.g {
+    color: var(--ok) !important;
+  }
+
+  b.y {
+    color: var(--warn) !important;
+  }
+
+  b.r {
+    color: var(--danger) !important;
+  }
+
+  .issue.ok-i {
+    color: var(--ok);
+  }
+
+  .mini-act {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
+    background: rgba(179, 136, 255, 0.12);
+  }
+
+  .prog {
+    height: 8px;
+    border-radius: 99px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.08);
+    margin: 4px 0 8px;
+  }
+
+  .prog i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, var(--accent-3), var(--accent), var(--accent-2));
+    transition: width 0.3s var(--ease);
   }
 
   .list {
@@ -1077,19 +1736,26 @@
     gap: 8px;
     padding: 9px 12px 9px 9px;
     border-radius: 18px;
-    background: rgba(255, 255, 255, 0.04);
+    background: #110e19;
     border: 1px solid var(--line);
-    transition: opacity 0.3s, border-color 0.3s, background 0.3s;
+    transition: border-color 0.3s, background 0.3s;
     position: relative;
+    -webkit-touch-callout: none;
   }
 
-  .mod.off {
+  .mod.off > :global(*) {
     opacity: 0.5;
+    transition: opacity 0.3s;
+  }
+
+  .mod.off > .switch,
+  .mod.selecting > :global(*) {
+    opacity: 1;
   }
 
   .mod:not(.off) {
     border-color: color-mix(in srgb, var(--c) 40%, transparent);
-    background: linear-gradient(90deg, color-mix(in srgb, var(--c) 9%, transparent), rgba(255, 255, 255, 0.03));
+    background: linear-gradient(90deg, color-mix(in srgb, var(--c) 9%, #110e19), #110e19);
   }
 
   .prio {

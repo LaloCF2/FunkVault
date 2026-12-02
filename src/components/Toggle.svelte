@@ -1,11 +1,12 @@
 <script>
   // Fila de ajuste con interruptor de encendido/apagado.
   import Icon from "./Icon.svelte";
+  import { haptic } from "../lib/haptics.js";
 
   let { checked = false, onChange, label, hint = "", icon = "", disabled = false } = $props();
 </script>
 
-<button class="row" class:off={disabled} role="switch" aria-checked={checked} {disabled} onclick={() => onChange?.(!checked)}>
+<button class="row" class:off={disabled} role="switch" aria-checked={checked} {disabled} onclick={() => { haptic(); onChange?.(!checked); }}>
   {#if icon}<span class="ic"><Icon name={icon} size={19} /></span>{/if}
   <span class="txt">
     <b>{label}</b>

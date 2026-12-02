@@ -17,6 +17,11 @@ export const SETTINGS_DEFAULTS = {
   background: true,
   // App
   checkUpdates: true,
+  haptics: true,
+  useTrash: true,
+  trashDays: 7,
+  modUpdates: true,
+  newModsAlert: true,
   // Modo creador (para porters)
   creatorMode: false,
   exportSheet: false,
@@ -86,15 +91,76 @@ export function dirs() {
     exports: `${base}/Exportados`,
     backups: `${base}/Respaldos`,
     profiles: `${base}/perfiles.json`,
+    trash: `${base}/Papelera`,
+    toEdit: `${base}/Para editar`,
   };
 }
 
 let toastTimer;
-/** Aviso flotante. `action` opcional: { label, run }. */
-export function toast(text, type = "ok", action = null) {
+let toastLeft = 0;
+let toastStarted = 0;
+let toastFinish = null;
+
+/**
+ * Snackbar (aviso flotante abajo). `action` opcional: { label, run }.
+ * Si la acción es "Deshacer", dura más y muestra una barrita de tiempo.
+ * `onExpire` se llama cuando el aviso se va sin que toquen la acción (para confirmar un borrado).
+ */
+export function toast(text, type = "ok", action = null, onExpire = null) {
+  // Si había uno con "Deshacer" pendiente, se confirma antes de mostrar el nuevo.
+  settleToast();
+  const ms = action ? (action.undo ? 6000 : 5000) : type === "error" ? 4200 : 2800;
+  app.toast = { text, type, id: Date.now() + Math.random(), action, ms };
+  toastFinish = onExpire;
+  toastLeft = ms;
+  toastStarted = Date.now();
+  toastTimer = setTimeout(() => closeToast(false), ms);
+}
+
+/** Aviso con botón "Deshacer". `undo` regresa el cambio; `commit` (opcional) lo hace definitivo. */
+export function undoToast(text, undo, commit = null) {
+  toast(text, "ok", { label: "Deshacer", undo: true, run: undo }, commit);
+}
+
+function settleToast() {
   clearTimeout(toastTimer);
-  app.toast = { text, type, id: Date.now(), action };
-  toastTimer = setTimeout(() => (app.toast = null), action ? 5000 : 2800);
+  const fin = toastFinish;
+  toastFinish = null;
+  if (fin) {
+    try {
+      fin();
+    } catch {
+      /* nada */
+    }
+  }
+}
+
+/** Cierra el aviso. `acted` = el usuario tocó la acción. */
+export function closeToast(acted = false) {
+  clearTimeout(toastTimer);
+  const fin = toastFinish;
+  toastFinish = null;
+  app.toast = null;
+  if (!acted && fin) {
+    try {
+      fin();
+    } catch {
+      /* nada */
+    }
+  }
+}
+
+/** Mientras el dedo está encima, el aviso no se va. */
+export function holdToast(hold) {
+  if (!app.toast) return;
+  if (hold) {
+    clearTimeout(toastTimer);
+    toastLeft = Math.max(800, toastLeft - (Date.now() - toastStarted));
+  } else {
+    toastStarted = Date.now();
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => closeToast(false), toastLeft);
+  }
 }
 
 export async function scan(silent = true) {

@@ -49,7 +49,9 @@ async function demoCall(cmd) {
   if (cmd === "mods_usage") return demo.mods.mods.map((m, i) => ({ ...m, size: (i + 1) * 48e6, files: 300 * (i + 1) }));
   if (cmd === "fv_read_text") return "";
   if (cmd === "audit_mod") return { size: 182e6, files: 1240, images: 400, images_size: 120e6, audio: 30, audio_size: 50e6, videos: 1, videos_size: 12e6, shaders: 3, scripts: 12, songs: 6, weeks: 2, issues: [{ level: "warn", path: "images/bg/stage.png", text: "5000×3000: más de 4096 px, puede fallar en gama baja", size: 9e6 }] };
-  if (cmd === "app_version") return "0.5.0";
+  if (cmd === "app_version") return "0.6.0";
+  if (cmd === "list_trash") return [{ id: "1-demo", kind: "mod", title: "VS Demo", original: "/x/mods/VS Demo", deleted_at: Date.now() - 7200e3, size: 52e6, is_dir: true }];
+  if (cmd === "trash_mod" || cmd === "trash_file") return { id: "demo", title: "demo" };
   if (cmd === "check_mod") return { files: 120, checked: 80, fixable: 1, fixed: 0, items: [{ level: "fixable", path: "data/hex/hex.json", text: "JSON con comas de más" }, { level: "warn", path: "scripts/glitch.lua", text: "Falta «end» para el «if» de la línea 12" }] };
   return null;
 }
@@ -137,6 +139,22 @@ export const api = {
   writePackPng: (modPath, b64) => call("write_pack_png", { modPath, b64 }),
   checkMod: (modPath, fix, backupDir) => call("check_mod", { modPath, fix, backupDir }),
   version: () => call("app_version"),
+
+  // Papelera
+  trashMod: (enginePath, folder, modId, inDisabled, trashDir, title) =>
+    call("trash_mod", { enginePath, folder, modId, inDisabled, trashDir, title }),
+  trashFile: (path, trashDir) => call("trash_file", { path, trashDir }),
+  restoreTrash: (trashDir, id) => call("restore_trash", { trashDir, id }),
+  listTrash: (trashDir, keepDays) => call("list_trash", { trashDir, keepDays }),
+  purgeTrash: (trashDir, id = "") => call("purge_trash", { trashDir, id }),
+
+  // Modo creador
+  readPack: (modPath) => call("read_pack", { modPath }),
+  writePack: (modPath, text) => call("write_pack", { modPath, text }),
+  compareMods: (a, b) => call("compare_mods", { a, b }),
+  pngAvailable: () => call("png_optimizer_available").catch(() => false),
+  optimizePngs: (id, modPath, backupDir) => call("optimize_pngs", { id, modPath, backupDir }),
+  copyForEdit: (modPath, rel, outDir) => call("copy_for_edit", { modPath, rel, outDir }),
 
   /** Abre un enlace en el navegador del móvil. */
   openUrl: (url) => {
