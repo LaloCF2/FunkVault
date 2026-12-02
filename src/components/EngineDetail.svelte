@@ -513,33 +513,184 @@
 
   async function doTransfer() {
     if (!transfer || !transferTo) return;
-    const { mod, copy } = transfer;
+    const { copy } = transfer;
+    const list = transfer.list || [transfer.mod];
     const target = app.engines.find((e) => e.path === transferTo);
-    const c = target ? modCompat(mod, target.kind) : null;
-    if (c?.level === "bad") {
-      warnIncompatible(mod, copy ? "copiar" : "mover", engineInfo(target).fullName, c);
-      if (app.settings.blockIncompatible) return;
-    }
+    const targetName = target ? engineInfo(target).fullName : "otro motor";
     transferBusy = true;
-    try {
-      await api.transferMod({
-        fromEngine: engine.path,
-        fromFolder: folder,
-        modId: mod.id,
-        inDisabled: mod.in_disabled,
-        toEngine: transferTo,
-        toFolder: transferFolder,
-        copy,
-      });
-      const dest = app.engines.find((e) => e.path === transferTo);
-      toast(`${copy ? "Copiado" : "Movido"} a ${dest ? engineInfo(dest).fullName : "otro motor"}`);
+    let ok = 0;
+    for (const mod of list) {
+      const c = target ? modCompat(mod, target.kind) : null;
+      if (c?.level === "bad") {
+        warnIncompatible(mod, copy ? "copiar" : "mover", targetName, c);
+        if (app.settings.blockIncompatible) continue;
+      }
+      try {
+        await api.transferMod({
+          fromEngine: engine.path,
+          fromFolder: folder,
+          modId: mod.id,
+          inDisabled: mod.in_disabled,
+          toEngine: transferTo,
+          toFolder: transferFolder,
+          copy,
+        });
+        ok++;
+        if (!copy) mods = mods.filter((m) => m !== mod);
+      } catch (e) {
+        toast(`${mod.title}: ${errorText(e)}`, "error");
+      }
+    }
+    transferBusy = false;
+    if (ok) {
+      haptic("confirm");
+      toast(`${copy ? "Copiado" : "Movido"}${ok > 1 ? `s ${ok} mods` : ""} a ${targetName}`);
       transfer = null;
-      if (!copy) mods = mods.filter((m) => m !== mod);
+      if (selecting) exitSelect();
       scan(true);
+    }
+  }
+
+  function openTransferBatch(copy) {
+    const list = [...pickedMods];
+    if (!list.length) return;
+    transfer = { mod: list[0], list, copy };
+    transferTo = app.engines.find((e) => e.path !== engine.path)?.path || "";
+    transferFolder = "mods";
+  }
+
+  async function batchExport() {
+    const list = [...pickedMods];
+    batchBusy = true;
+    let ok = 0;
+    for (const mod of list) {
+      try {
+        await api.exportMod(modPath(mod), dirs().exports);
+        if (creatorOn() && app.settings.exportSheet) await writeFicha(mod).catch(() => {});
+        ok++;
+      } catch (e) {
+        toast(`${mod.title}: ${errorText(e)}`, "error");
+      }
+    }
+    batchBusy = false;
+    haptic("confirm");
+    toast(`${ok} mod(s) exportados a FunkVault/Exportados`);
+    exitSelect();
+  }
+
+  async function batchCheck() {
+    const list = [...pickedMods];
+    batchBusy = true;
+    let bad = 0;
+    let fixable = 0;
+    for (const mod of list) {
+      const r = await api.checkMod(modPath(mod), false, backupFor(mod)).catch(() => null);
+      if (!r) continue;
+      bad += r.items.filter((i) => i.level === "bad").length;
+      fixable += r.fixable;
+    }
+    batchBusy = false;
+    toast(bad || fixable ? `Revisados ${list.length}: ${fixable} con arreglo, ${bad} con problemas. Ábrelos uno por uno para ver detalles.` : `Revisados ${list.length}: todo en orden`, bad ? "error" : "ok");
+  }
+
+  // Guardar la selección como perfil
+  let selProfileOpen = $state(false);
+  let selProfileName = $state("");
+  async function saveSelectionProfile() {
+    const name = selProfileName.trim();
+    if (!name) return;
+    const ids = pickedMods.map((m) => m.id);
+    try {
+      await saveProfile(engine.path, folder, name, ids);
+      haptic("confirm");
+      toast(`Perfil «${name}» con ${ids.length} mod(s)`);
+      selProfileOpen = false;
+      selProfileName = "";
+      exitSelect();
     } catch (e) {
       toast(errorText(e), "error");
     }
-    transferBusy = false;
+  }
+
+  // ---------- Arrastrar para cambiar el orden (rayitas) ----------
+  let drag = $state(null); // { uid, from, to, dy }
+  let dragStartY = 0;
+  let dragStartScroll = 0;
+  let dragRowH = 70;
+  let dragRaf = 0;
+  let dragPointerY = 0;
+
+  function startDrag(e, mod, i) {
+    if (!canOrder || filter !== "all" || query || selecting) return;
+    e.stopPropagation();
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const row = e.currentTarget.closest(".dragwrap");
+    dragRowH = (row?.offsetHeight || 64) + 9;
+    dragStartY = dragPointerY = e.clientY;
+    dragStartScroll = listEl?.scrollTop || 0;
+    drag = { uid: mod.uid, from: i, to: i, dy: 0 };
+    haptic("heavy");
+    cancelAnimationFrame(dragRaf);
+    dragRaf = requestAnimationFrame(autoScroll);
+  }
+
+  function updateDrag() {
+    if (!drag) return;
+    const dy = dragPointerY - dragStartY + ((listEl?.scrollTop || 0) - dragStartScroll);
+    const n = filtered.length;
+    const to = Math.max(0, Math.min(n - 1, drag.from + Math.round(dy / dragRowH)));
+    if (to !== drag.to) haptic();
+    drag = { ...drag, dy, to };
+  }
+
+  function moveDrag(e) {
+    if (!drag) return;
+    dragPointerY = e.clientY;
+    updateDrag();
+  }
+
+  // Si arrastras cerca de la orilla, la lista se mueve sola.
+  function autoScroll() {
+    if (!drag || !listEl) return;
+    const r = listEl.getBoundingClientRect();
+    const edge = 70;
+    let v = 0;
+    if (dragPointerY < r.top + edge) v = -Math.ceil((r.top + edge - dragPointerY) / 6);
+    else if (dragPointerY > r.bottom - edge) v = Math.ceil((dragPointerY - (r.bottom - edge)) / 6);
+    if (v) {
+      listEl.scrollTop += v;
+      updateDrag();
+    }
+    dragRaf = requestAnimationFrame(autoScroll);
+  }
+
+  async function endDrag() {
+    if (!drag) return;
+    cancelAnimationFrame(dragRaf);
+    const { from, to } = drag;
+    drag = null;
+    if (from === to) return;
+    const list = [...mods];
+    const [moved] = list.splice(from, 1);
+    list.splice(to, 0, moved);
+    mods = list;
+    haptic("confirm");
+    try {
+      await api.setModsOrder(engine.path, list.filter((m) => !m.in_disabled).map((m) => m.id));
+      toast(`«${moved.title}» ahora va en el lugar ${to + 1}`);
+    } catch (e) {
+      toast(errorText(e), "error");
+      load();
+    }
+  }
+
+  function dragShift(i) {
+    if (!drag) return 0;
+    if (i === drag.from) return drag.dy;
+    if (drag.from < drag.to && i > drag.from && i <= drag.to) return -dragRowH;
+    if (drag.from > drag.to && i >= drag.to && i < drag.from) return dragRowH;
+    return 0;
   }
 
   function openCompat(mod) {
@@ -816,16 +967,31 @@
       {#each filtered as mod, i (mod.uid)}
         {@const upd = updateFor(engine.path, folder, mod.id)}
         {@const isPicked = picked.includes(mod.uid)}
-        <div animate:flip={{ duration: motion(320) }} in:fly={{ y: 16, duration: motion(350), delay: motion(Math.min(i, 8) * 30) }} out:slide={{ duration: motion(250) }}>
+        <div animate:flip={{ duration: drag ? 0 : motion(320) }} in:fly={{ y: 16, duration: motion(350), delay: motion(Math.min(i, 8) * 30) }} out:slide={{ duration: motion(250) }}>
+          <div class="dragwrap" class:lifted={drag?.uid === mod.uid} class:moving={drag && drag.uid !== mod.uid} style="--sy:{dragShift(i)}px">
           <SwipeRow
-            disabled={selecting}
+            disabled={selecting || Boolean(drag)}
             right={{ icon: "power", label: mod.enabled ? "Apagar" : "Activar", color: mod.enabled ? "#a49dbf" : "var(--ok)", run: () => toggle(mod) }}
             left={{ icon: "trash", label: app.settings.useTrash ? "A la papelera" : "Borrar", color: "var(--danger)", run: () => askDelete(mod), remove: app.settings.useTrash }}
           >
             <div class="mod" class:off={!mod.enabled} class:picked={isPicked} class:selecting use:longPress={() => (selecting ? pickToggle(mod) : startSelect(mod))}>
               {#if selecting}
                 <span class="check" class:on={isPicked}>{#if isPicked}<Icon name="check" size={15} stroke={3} />{/if}</span>
-              {:else if canOrder && filter === "all" && !query}<span class="prio">{i + 1}</span>{/if}
+              {:else if canOrder && filter === "all" && !query}
+                <span
+                  class="grip-h"
+                  role="button"
+                  tabindex="-1"
+                  aria-label="Arrastra para cambiar el orden"
+                  onpointerdown={(e) => startDrag(e, mod, i)}
+                  onpointermove={moveDrag}
+                  onpointerup={endDrag}
+                  onpointercancel={endDrag}
+                >
+                  <i></i><i></i><i></i>
+                  <b>{i + 1}</b>
+                </span>
+              {/if}
               <button class="mod-main" onclick={() => (selecting ? pickToggle(mod) : (actionMod = mod))}>
                 {#if mod.icon}
                   <img class="mod-icon" src={mod.icon} alt="" />
@@ -850,11 +1016,12 @@
               {/if}
             </div>
           </SwipeRow>
+          </div>
         </div>
       {/each}
 
       {#if mods.length > 1 && !selecting && filtered.length > 0}
-        <p class="tip"><Icon name="hand" size={14} /> Desliza para prender o borrar · Mantén presionado para elegir varios</p>
+        <p class="tip"><Icon name="hand" size={14} /> Desliza para prender o borrar · Mantén presionado para elegir varios{canOrder && filter === "all" && !query ? " · Arrastra las rayitas para cambiar el orden" : ""}</p>
       {/if}
 
       {#if hidden.length}
@@ -873,9 +1040,18 @@
 
   {#if selecting}
     <div class="batch" in:fly={{ y: 80, duration: motion(320) }} out:fly={{ y: 80, duration: motion(200) }}>
-      <button onclick={() => batchToggle(true)} disabled={batchBusy || !picked.length}><Icon name="power" size={19} /><span>Activar</span></button>
-      <button onclick={() => batchToggle(false)} disabled={batchBusy || !picked.length}><Icon name="pause" size={19} /><span>Apagar</span></button>
-      <button class="del" onclick={batchDelete} disabled={batchBusy || !picked.length}><Icon name="trash" size={19} /><span>Borrar</span></button>
+      <div class="batch-scroll">
+        <button onclick={() => batchToggle(true)} disabled={batchBusy || !picked.length}><Icon name="power" size={19} /><span>Activar</span></button>
+        <button onclick={() => batchToggle(false)} disabled={batchBusy || !picked.length}><Icon name="pause" size={19} /><span>Apagar</span></button>
+        {#if app.engines.length > 1}
+          <button onclick={() => openTransferBatch(false)} disabled={batchBusy || !picked.length}><Icon name="move" size={19} /><span>Mover</span></button>
+          <button onclick={() => openTransferBatch(true)} disabled={batchBusy || !picked.length}><Icon name="copy" size={19} /><span>Copiar</span></button>
+        {/if}
+        <button onclick={batchExport} disabled={batchBusy || !picked.length}><Icon name="box" size={19} /><span>Exportar</span></button>
+        <button onclick={() => { selProfileOpen = true; selProfileName = ""; }} disabled={batchBusy || !picked.length}><Icon name="layers" size={19} /><span>Perfil</span></button>
+        <button onclick={batchCheck} disabled={batchBusy || !picked.length}><Icon name="shield" size={19} /><span>Revisar</span></button>
+        <button class="del" onclick={batchDelete} disabled={batchBusy || !picked.length}><Icon name="trash" size={19} /><span>Borrar</span></button>
+      </div>
       {#if batchBusy}<span class="bb-load"><Loader size={6} /></span>{/if}
     </div>
   {/if}
@@ -889,12 +1065,6 @@
       <button onclick={() => { const m = actionMod; actionMod = null; toggle(m); }}>
         <i><Icon name="power" size={18} /></i>{actionMod.enabled ? "Desactivar" : "Activar"}
       </button>
-      {#if canOrder && !actionMod.in_disabled}
-        <div class="row2">
-          <button onclick={() => priority(actionMod, -1)}><i><Icon name="up" size={18} /></i>Subir prioridad</button>
-          <button onclick={() => priority(actionMod, 1)}><i><Icon name="down" size={18} /></i>Bajar prioridad</button>
-        </div>
-      {/if}
       <button onclick={() => openRename(actionMod)}><i><Icon name="edit" size={18} /></i>Renombrar carpeta</button>
       <button onclick={() => openCompat(actionMod)}><i><Icon name="puzzle" size={18} /></i>Compatibilidad (motor y versión)</button>
       <div class="row2">
@@ -928,6 +1098,15 @@
   <div class="row">
     <button class="btn ghost" onclick={() => (renameMod = null)}>Cancelar</button>
     <button class="btn btn-main" onclick={doRename}>Guardar</button>
+  </div>
+</Sheet>
+
+<!-- Guardar selección como perfil -->
+<Sheet open={selProfileOpen} onClose={() => (selProfileOpen = false)} title="Guardar como perfil">
+  <p class="sheet-sub">Al aplicar este perfil quedan prendidos solo los {picked.length} mod(s) que elegiste.</p>
+  <div class="row">
+    <input class="field" bind:value={selProfileName} placeholder="Nombre del perfil" onkeydown={(e) => e.key === "Enter" && saveSelectionProfile()} />
+    <button class="btn btn-main small" onclick={saveSelectionProfile} disabled={!selProfileName.trim()}>Guardar</button>
   </div>
 </Sheet>
 
@@ -1043,7 +1222,7 @@
 <!-- Mover / copiar -->
 <Sheet open={Boolean(transfer)} onClose={() => (transfer = null)} title={transfer?.copy ? "Copiar a otro motor" : "Mover a otro motor"}>
   {#if transfer}
-    <p class="sheet-sub">«{transfer.mod.title}» {transfer.copy ? "se copiará (se queda también aquí)" : "se moverá (deja de estar aquí)"}.</p>
+    <p class="sheet-sub">{transfer.list?.length > 1 ? `${transfer.list.length} mods` : `«${transfer.mod.title}»`} {transfer.copy ? "se copiará(n) (se queda también aquí)" : "se moverá(n) (deja de estar aquí)"}.</p>
     <EnginePicker bind:selected={transferTo} bind:folder={transferFolder} exclude={engine.path} modKind={transfer.mod.meta?.kind || null} />
     {#if transferTo}
       {@const target = app.engines.find((e) => e.path === transferTo)}
@@ -1514,6 +1693,60 @@
     background: color-mix(in srgb, var(--c) 16%, #110e1a) !important;
   }
 
+  .dragwrap {
+    position: relative;
+    transform: translate3d(0, var(--sy), 0);
+  }
+
+  .dragwrap.moving {
+    transition: transform 0.22s var(--ease);
+  }
+
+  .dragwrap.lifted {
+    z-index: 5;
+    transition: none;
+  }
+
+  .dragwrap.lifted :global(.mod) {
+    transform: scale(1.03);
+    border-color: var(--c) !important;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--c);
+  }
+
+  .grip-h {
+    flex: none;
+    width: 26px;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    touch-action: none;
+    cursor: grab;
+    color: var(--muted);
+  }
+
+  .grip-h i {
+    display: block;
+    width: 16px;
+    height: 2.5px;
+    border-radius: 3px;
+    background: currentColor;
+    opacity: 0.7;
+  }
+
+  .grip-h b {
+    margin-top: 2px;
+    font-size: 0.6rem;
+    font-weight: 900;
+    opacity: 0.8;
+  }
+
+  .dragwrap.lifted .grip-h {
+    color: var(--c);
+  }
+
   .tag.upd {
     color: #0b0912;
     background: var(--accent-3);
@@ -1536,9 +1769,6 @@
     right: 14px;
     bottom: calc(var(--bottom) + 8px);
     z-index: 4;
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px;
     padding: 7px;
     border-radius: 22px;
     background: rgba(24, 19, 36, 0.96);
@@ -1548,7 +1778,19 @@
     -webkit-backdrop-filter: blur(16px);
   }
 
+  .batch-scroll {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .batch-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
   .batch button {
+    flex: 1 0 64px;
     display: flex;
     flex-direction: column;
     align-items: center;

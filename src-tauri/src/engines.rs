@@ -115,6 +115,10 @@ fn is_global_folder(folder: &str, name: &str) -> bool {
 /// archivos o carpetas típicas de un mod.
 fn is_mod_dir(path: &Path, folder: &str) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    // Un mod de V-Slice siempre trae _polymod_meta.json, se llame como se llame.
+    if path.join("_polymod_meta.json").is_file() {
+        return true;
+    }
     if is_global_folder(folder, &name) {
         return false;
     }
@@ -183,8 +187,10 @@ fn build_engine(path: &Path, name: &str, kind: &str, known: bool) -> Engine {
     // Solo mostramos addons/ si existe; mods/ siempre (se crea al usarse).
     folders.retain(|f| f.name == "mods" || f.exists);
 
+    // En Android/data/<paquete>/files el nombre útil es el del paquete.
+    let id_path = if path.file_name().map(|n| n == "files").unwrap_or(false) { path.parent().unwrap_or(path) } else { path };
     Engine {
-        id: path
+        id: id_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default(),
@@ -252,7 +258,17 @@ fn scan_engines_impl(root: String, extra_paths: Vec<String>) -> Result<Vec<Engin
         }
     }
 
-    // 3. Carpetas agregadas a mano.
+    // 3. FNF oficial (V-Slice móvil) y otras apps que guardan sus mods en Android/obb o Android/data.
+    //    Android deja entrar a Android/obb a las apps con permiso de "Instalar apps desconocidas"
+    //    (igual que los gestores de archivos), así que se maneja como cualquier otro motor.
+    for (path, name, kind) in app_storage_engines(&root) {
+        if !seen.contains(&path) {
+            engines.push(build_engine(&path, &name, &kind, true));
+            seen.push(path);
+        }
+    }
+
+    // 4. Carpetas agregadas a mano.
     for extra in extra_paths {
         let path = PathBuf::from(extra.trim().trim_end_matches('/'));
         if path.is_dir() && !seen.contains(&path) {
@@ -268,11 +284,73 @@ fn scan_engines_impl(root: String, extra_paths: Vec<String>) -> Result<Vec<Engin
     Ok(engines)
 }
 
+/// Paquetes conocidos de FNF que guardan mods en Android/obb/<paquete>/mods.
+const APP_ENGINES: &[(&str, &str, &str)] = &[("me.funkin.fnf", "Friday Night Funkin' (V-Slice)", "vslice")];
+
+/// Ruta de los mods de V-Slice móvil (para avisar si falta el permiso).
+pub const VSLICE_OBB: &str = "Android/obb/me.funkin.fnf";
+
+fn app_storage_engines(root: &Path) -> Vec<(PathBuf, String, String)> {
+    let mut out = Vec::new();
+    for base in ["Android/obb", "Android/data"] {
+        let dir = root.join(base);
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let pkg = e.file_name().to_string_lossy().to_string();
+            // En Android/data los archivos van en <paquete>/files
+            let candidates = [e.path(), e.path().join("files")];
+            for p in candidates {
+                if !p.join("mods").is_dir() {
+                    continue;
+                }
+                let known = APP_ENGINES.iter().find(|(k, _, _)| *k == pkg);
+                let looks_fnf = known.is_some() || pkg.to_lowercase().contains("funkin") || pkg.to_lowercase().contains("fnf");
+                if !looks_fnf {
+                    continue;
+                }
+                let (name, kind) = match known {
+                    Some((_, n, k)) => (n.to_string(), k.to_string()),
+                    None => (pkg.clone(), "vslice".to_string()),
+                };
+                if !out.iter().any(|(q, _, _): &(PathBuf, String, String)| q == &p) {
+                    out.push((p, name, kind));
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// ¿Se puede leer la carpeta de V-Slice? (false = falta el permiso o no está instalada/abierta)
+#[tauri::command]
+pub fn vslice_access(root: String) -> serde_json::Value {
+    let p = PathBuf::from(&root).join(VSLICE_OBB);
+    let readable = fs::read_dir(&p).is_ok();
+    serde_json::json!({
+        "path": p.to_string_lossy(),
+        "readable": readable,
+        "hasMods": p.join("mods").is_dir(),
+    })
+}
+
+/// Título y descripción de _polymod_meta.json (mods de V-Slice).
+fn read_polymod(dir: &Path) -> (Option<String>, String) {
+    let Ok(text) = fs::read_to_string(dir.join("_polymod_meta.json")) else {
+        return (None, String::new());
+    };
+    let title = crate::util::json_string_field(&text, "title")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let description = crate::util::json_string_field(&text, "description").unwrap_or_default().trim().to_string();
+    (title, description)
+}
+
 /// Lee nombre y descripción del pack.json de Psych, si existe.
 /// Se lee "a mano" porque muchos pack.json traen errores de formato.
 fn read_pack(dir: &Path) -> (Option<String>, String) {
     let Ok(text) = fs::read_to_string(dir.join("pack.json")) else {
-        return (None, String::new());
+        return read_polymod(dir);
     };
     let title = crate::util::json_string_field(&text, "name")
         .map(|s| s.trim().to_string())
@@ -285,7 +363,7 @@ fn read_pack(dir: &Path) -> (Option<String>, String) {
 }
 
 fn read_icon(dir: &Path) -> Option<String> {
-    let p = dir.join("pack.png");
+    let p = if dir.join("pack.png").is_file() { dir.join("pack.png") } else { dir.join("_polymod_icon.png") };
     let meta = fs::metadata(&p).ok()?;
     if meta.len() > 400_000 {
         return None;
@@ -444,6 +522,23 @@ pub fn toggle_mod(
     in_disabled: bool,
 ) -> Result<(), String> {
     toggle_impl(Path::new(&engine_path), &folder, &mod_id, enable, in_disabled)
+}
+
+/// Cambia el orden de prioridad completo (arrastrando en la lista).
+#[tauri::command]
+pub fn set_mods_order(engine_path: String, order: Vec<String>) -> Result<(), String> {
+    let engine = PathBuf::from(&engine_path);
+    for n in &order {
+        safe_name(n)?;
+    }
+    if !crate::modslist::engine_uses(&engine) {
+        return Err("Este motor no usa modsList.txt".into());
+    }
+    let mut lines = crate::modslist::read(&engine);
+    crate::modslist::reorder(&mut lines, &order);
+    crate::modslist::write(&engine, &lines)?;
+    crate::logs::info("Orden de mods actualizado");
+    Ok(())
 }
 
 /// Borra un mod para siempre.
@@ -722,4 +817,31 @@ pub async fn detect_mod(engine_path: String, folder: String, mod_id: String, in_
     tauri::async_runtime::spawn_blocking(move || detect_dir(&dir))
         .await
         .map_err(|e| format!("Error interno: {e}"))
+}
+
+#[cfg(test)]
+mod vslice_tests {
+    use super::*;
+
+    #[test]
+    fn finds_vslice_in_obb() {
+        let root = std::env::temp_dir().join(format!("fvroot-{}", crate::util::now_ms()));
+        let mods = root.join("Android/obb/me.funkin.fnf/mods/introMod");
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(mods.join("_polymod_meta.json"), r#"{"title": "Intro Mod", "description": "Hola", "api_version": "0.6.0"}"#).unwrap();
+        fs::create_dir_all(root.join("Android/obb/com.whatsapp/mods")).unwrap();
+        let found = app_storage_engines(&root);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].2, "vslice");
+        let e = build_engine(&found[0].0, &found[0].1, &found[0].2, true);
+        assert_eq!(e.id, "me.funkin.fnf");
+        assert_eq!(e.folders[0].enabled, 1);
+        let list = list_mods_impl(&found[0].0, "mods");
+        assert_eq!(list.mods[0].title, "Intro Mod");
+        assert!(!list.uses_list);
+        // Apagar = mover a disabled-mods (V-Slice solo carga mods/)
+        toggle_impl(&found[0].0, "mods", "introMod", false, false).unwrap();
+        assert!(root.join("Android/obb/me.funkin.fnf/disabled-mods/introMod").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

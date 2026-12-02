@@ -1,7 +1,7 @@
 <script>
   import { onMount, untrack } from "svelte";
   import { fade } from "svelte/transition";
-  import { feed, search, category } from "../lib/gamebanana.js";
+  import { feed, search, category, BASES, modFolderSubcats, looksLike, MOD_FOLDERS_CAT } from "../lib/gamebanana.js";
   import { errorText, formatCount, log, engineStyle } from "../lib/api.js";
   import { downloadLink } from "../lib/downloads.svelte.js";
   import { openLayer } from "../lib/nav.js";
@@ -92,6 +92,10 @@
   let loading = $state(false);
   let error = $state("");
   let more = $state(true);
+  // Subopción de base en Mod Folders: all | psych | vslice | codename | other
+  let base = $state("all");
+  let subcats = $state(null);
+  let filterLocal = $state(false); // GameBanana no dio subcategorías: se filtra por nombre
 
   const sources = [
     { id: "folders", label: "Mod Folders" },
@@ -122,7 +126,17 @@
     try {
       let res;
       if (activeQuery) res = await search(activeQuery, page);
-      else if (source === "folders") res = await category(page, sort);
+      else if (source === "folders") {
+        let cat = MOD_FOLDERS_CAT;
+        filterLocal = false;
+        if (base !== "all") {
+          if (!subcats) subcats = await modFolderSubcats().catch(() => ({}));
+          if (subcats[base]) cat = subcats[base];
+          else filterLocal = true;
+        }
+        res = await category(page, sort, cat);
+        if (filterLocal) res = res.filter((r) => looksLike(base, r));
+      }
       else res = await feed(page, sort);
       const seen = new Set(items.map((i) => i.id));
       items = [...items, ...res.filter((r) => !seen.has(r.id))];
@@ -140,6 +154,13 @@
     sort = sorts[s][0].id;
     activeQuery = "";
     query = "";
+    loadPage(true);
+  }
+
+  function setBase(b) {
+    if (b === base) return;
+    haptic();
+    base = b;
     loadPage(true);
   }
 
@@ -342,6 +363,16 @@
         <button class:on={source === s.id} onclick={() => setSource(s.id)}>{s.label}</button>
       {/each}
     </div>
+    {#if source === "folders"}
+      <div class="chips-row bases">
+        {#each BASES as b}
+          <button class="chip" class:on={base === b.id} style={b.id === "vslice" ? "--chip:#12fa05" : b.id === "psych" ? "--chip:#c084fc" : b.id === "codename" ? "--chip:#ff9f43" : ""} onclick={() => setBase(b.id)}>{b.label}</button>
+        {/each}
+      </div>
+      {#if base === "vslice"}
+        <p class="note"><Icon name="info" size={15} /> Mods para el FNF oficial (V-Slice). Se instalan en su carpeta de Android/obb.</p>
+      {/if}
+    {/if}
     <div class="sorts">
       {#each sorts[source] as s}
         <button class:on={sort === s.id} onclick={() => setSort(s.id)}>{s.label}</button>
@@ -808,6 +839,10 @@
     border-radius: 99px;
     background: linear-gradient(90deg, var(--accent-3), var(--accent));
     transition: width 0.5s var(--ease);
+  }
+
+  .bases {
+    margin: 2px 0 8px;
   }
 
   .fav-n {

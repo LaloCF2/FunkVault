@@ -98,6 +98,22 @@ pub fn shift(lines: &mut Vec<Line>, name: &str, delta: i32, present: &[String]) 
     lines.swap(visible[pos], visible[target as usize]);
 }
 
+/// Pone los mods en el orden dado (los que no vienen en `order` se quedan al final, en su orden).
+pub fn reorder(lines: &mut Vec<Line>, order: &[String]) {
+    for name in order {
+        if !lines.iter().any(|l| &l.name == name) {
+            lines.push(Line { name: name.clone(), enabled: true });
+        }
+    }
+    let mut out: Vec<Line> = order.iter().filter_map(|n| lines.iter().find(|l| &l.name == n).cloned()).collect();
+    for l in lines.iter() {
+        if !order.contains(&l.name) {
+            out.push(l.clone());
+        }
+    }
+    *lines = out;
+}
+
 /// ¿Este motor usa modsList.txt? (familia Psych o ya tiene el archivo).
 pub fn engine_uses(engine: &Path) -> bool {
     if path(engine).exists() {
@@ -118,4 +134,16 @@ pub fn update(engine: &Path, f: impl FnOnce(&mut Vec<Line>)) -> Result<(), Strin
     let mut lines = read(engine);
     f(&mut lines);
     write(engine, &lines)
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::*;
+
+    #[test]
+    fn reorder_keeps_state_and_extras() {
+        let mut l = parse("A|1\nB|0\nC|1\nGone|0");
+        reorder(&mut l, &["C".into(), "A".into(), "B".into()]);
+        assert_eq!(render(&l), "C|1\nA|1\nB|0\nGone|0");
+    }
 }

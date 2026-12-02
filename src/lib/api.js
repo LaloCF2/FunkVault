@@ -50,6 +50,7 @@ async function demoCall(cmd) {
   if (cmd === "fv_read_text") return "";
   if (cmd === "audit_mod") return { size: 182e6, files: 1240, images: 400, images_size: 120e6, audio: 30, audio_size: 50e6, videos: 1, videos_size: 12e6, shaders: 3, scripts: 12, songs: 6, weeks: 2, issues: [{ level: "warn", path: "images/bg/stage.png", text: "5000×3000: más de 4096 px, puede fallar en gama baja", size: 9e6 }] };
   if (cmd === "app_version") return "0.6.0";
+  if (cmd === "vslice_access") return { readable: false, hasMods: false, path: "" };
   if (cmd === "list_trash") return [{ id: "1-demo", kind: "mod", title: "VS Demo", original: "/x/mods/VS Demo", deleted_at: Date.now() - 7200e3, size: 52e6, is_dir: true }];
   if (cmd === "trash_mod" || cmd === "trash_file") return { id: "demo", title: "demo" };
   if (cmd === "check_mod") return { files: 120, checked: 80, fixable: 1, fixed: 0, items: [{ level: "fixable", path: "data/hex/hex.json", text: "JSON con comas de más" }, { level: "warn", path: "scripts/glitch.lua", text: "Falta «end» para el «if» de la línea 12" }] };
@@ -105,6 +106,7 @@ export const api = {
   renameMod: (enginePath, folder, modId, newName, inDisabled) =>
     call("rename_mod", { enginePath, folder, modId, newName, inDisabled }),
   movePriority: (enginePath, modId, delta) => call("move_mod_priority", { enginePath, modId, delta }),
+  setModsOrder: (enginePath, order) => call("set_mods_order", { enginePath, order }),
   transferMod: (args) => call("transfer_mod", args),
   setModMeta: (enginePath, folder, modId, inDisabled, meta) =>
     call("set_mod_meta", { enginePath, folder, modId, inDisabled, meta }),
@@ -139,6 +141,7 @@ export const api = {
   writePackPng: (modPath, b64) => call("write_pack_png", { modPath, b64 }),
   checkMod: (modPath, fix, backupDir) => call("check_mod", { modPath, fix, backupDir }),
   version: () => call("app_version"),
+  vsliceAccess: (root) => call("vslice_access", { root }),
 
   // Papelera
   trashMod: (enginePath, folder, modId, inDisabled, trashDir, title) =>

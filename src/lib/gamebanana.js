@@ -64,6 +64,57 @@ function usable(r) {
 /** Categoría "Mod Folders" de FNF (https://gamebanana.com/mods/cats/43771). */
 export const MOD_FOLDERS_CAT = 43771;
 
+/**
+ * Subcategorías de Mod Folders (Psych, Base Game = V-Slice, Codename, Otros).
+ * Se piden a GameBanana una vez (los números de categoría pueden cambiar).
+ */
+export const BASES = [
+  { id: "all", label: "Todas", match: null },
+  { id: "psych", label: "Psych y similares", match: /psych/i },
+  { id: "vslice", label: "V-Slice", match: /base game|v-?slice/i },
+  { id: "codename", label: "Codename", match: /codename/i },
+  { id: "other", label: "Otras", match: /other|misc/i },
+];
+
+let subcats = null;
+export async function modFolderSubcats() {
+  if (subcats) return subcats;
+  const urls = [
+    `https://gamebanana.com/apiv11/Mod/Categories?_idCategoryRow=${MOD_FOLDERS_CAT}&_sSort=a_to_z&_bShowEmpty=true`,
+    `https://gamebanana.com/apiv11/ModCategory/${MOD_FOLDERS_CAT}/Subcategories`,
+  ];
+  for (const url of urls) {
+    try {
+      const list = records(await getJson(url));
+      const found = {};
+      for (const c of list) {
+        const name = String(c?._sName || "");
+        const id = c?._idRow;
+        if (!id || !name) continue;
+        for (const b of BASES) if (b.match && b.match.test(name) && !found[b.id]) found[b.id] = id;
+      }
+      if (Object.keys(found).length) {
+        subcats = found;
+        return subcats;
+      }
+    } catch {
+      /* se intenta la otra forma */
+    }
+  }
+  subcats = {};
+  return subcats;
+}
+
+/** ¿El mod parece de esa base? (por si GameBanana no dio las subcategorías) */
+export function looksLike(base, card) {
+  const t = `${card.name} ${card.category}`.toLowerCase();
+  const vs = /v-?slice|vslice|base game|polymod/.test(t);
+  if (base === "vslice") return vs;
+  if (base === "psych") return /psych|p-?slice|nova/.test(t) || (!vs && !/codename/.test(t));
+  if (base === "codename") return /codename/.test(t);
+  return true;
+}
+
 /** Mods de una categoría. sort: Generic_Newest | Generic_MostLiked | Generic_LatestUpdated */
 export async function category(page = 1, sort = "Generic_Newest", cat = MOD_FOLDERS_CAT) {
   const params = new URLSearchParams({
