@@ -150,7 +150,7 @@
     border-radius: 28px 28px 0 0;
     background:
       radial-gradient(120% 60% at 50% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%),
-      #17131f;
+      var(--surface);
     border-top: 1px solid rgba(255, 255, 255, 0.1);
     box-shadow: 0 -24px 60px rgba(0, 0, 0, 0.55);
     transform: translate3d(0, max(var(--dy), -40px), 0);
@@ -219,5 +219,15 @@
 
   .body:has(+ .foot) {
     padding-bottom: 12px;
+  }
+
+  /* En tablets la hoja no ocupa todo el ancho. */
+  @media (min-width: 760px) {
+    .sheet {
+      left: 50%;
+      right: auto;
+      width: min(640px, 92vw);
+      margin-left: calc(min(640px, 92vw) / -2);
+    }
   }
 </style>

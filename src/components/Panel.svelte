@@ -37,7 +37,7 @@
     position: fixed;
     inset: 0;
     z-index: 10;
-    background: #08070e;
+    background: var(--panel);
     display: flex;
     flex-direction: column;
     padding-top: var(--top);
@@ -87,5 +87,14 @@
     flex: 1;
     overflow-y: auto;
     padding: 4px 16px calc(var(--bottom) + 30px);
+  }
+
+  /* Tablets y pantallas grandes: el contenido se centra y no queda estirado. */
+  @media (min-width: 760px) {
+    header,
+    .scroll {
+      padding-left: max(24px, calc((100vw - 860px) / 2));
+      padding-right: max(24px, calc((100vw - 860px) / 2));
+    }
   }
 </style>

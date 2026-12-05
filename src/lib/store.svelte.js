@@ -1,5 +1,7 @@
 // Estado compartido de la app (Svelte 5).
 import { api, load, save, log, errorText, engineStyle } from "./api.js";
+import * as saf from "./saf.js";
+import { rgba, shiftHue } from "./look.js";
 
 export const SETTINGS_DEFAULTS = {
   // Instalación
@@ -11,8 +13,12 @@ export const SETTINGS_DEFAULTS = {
   // Explorar
   showPorts: true,
   showGameBanana: true,
+  // Avisar antes de bajar con datos móviles
+  dataWarn: true,
   // Apariencia
   accent: "morado",
+  accentCustom: "#b388ff",
+  theme: "oscuro",
   animations: true,
   background: true,
   // App
@@ -65,11 +71,33 @@ export const ACCENTS = {
   naranja: ["#ff9f43", "#facc15", "#ff5fb0"],
 };
 
-/** Aplica color, animaciones y fondo según los ajustes. */
+/** Temas: fondo, paneles, hojas y tarjetas. */
+export const THEMES = {
+  oscuro: { label: "Oscuro", hint: "El de siempre", top: "#1d1233", spot: 1, bg: "#07060d", panel: "#08070e", surface: "#17131f", surface2: "#110e19", cardSolid: "#13101d", cardBase: "#120f1c" },
+  oled: { label: "OLED", hint: "Negro puro, ahorra batería", top: "#000000", spot: 0, bg: "#000000", panel: "#000000", surface: "#0e0c13", surface2: "#060509", cardSolid: "#0b0a10", cardBase: "#09080d" },
+  medianoche: { label: "Medianoche", hint: "Azul oscuro", top: "#0d1f3d", spot: 0.7, bg: "#050a14", panel: "#060b16", surface: "#121b2d", surface2: "#0b1322", cardSolid: "#0f1828", cardBase: "#0d1524" },
+  vino: { label: "Vino", hint: "Rojo oscuro", top: "#33101c", spot: 0.7, bg: "#0c0508", panel: "#0d0609", surface: "#211218", surface2: "#170b10", cardSolid: "#1b0e13", cardBase: "#190c11" },
+  bosque: { label: "Bosque", hint: "Verde oscuro", top: "#0f2e20", spot: 0.6, bg: "#040b08", panel: "#050c09", surface: "#111f19", surface2: "#0a1511", cardSolid: "#0d1a15", cardBase: "#0c1813" },
+};
+
+/** Aplica tema, color, animaciones y fondo según los ajustes. */
 export function applyLook() {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  const [a, b, c] = ACCENTS[app.settings.accent] || ACCENTS.morado;
+  const t = THEMES[app.settings.theme] || THEMES.oscuro;
+  root.style.setProperty("--bg", t.bg);
+  root.style.setProperty("--bg-top", t.top);
+  root.style.setProperty("--spot-o", String(t.spot));
+  root.style.setProperty("--panel", t.panel);
+  root.style.setProperty("--surface", t.surface);
+  root.style.setProperty("--surface-2", t.surface2);
+  root.style.setProperty("--card-solid", t.cardSolid);
+  root.style.setProperty("--card-base", t.cardBase);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", t.bg);
+  const custom = app.settings.accent === "propio" && /^#[0-9a-f]{6}$/i.test(app.settings.accentCustom || "");
+  const [a, b, c] = custom
+    ? [app.settings.accentCustom, shiftHue(app.settings.accentCustom, 40), shiftHue(app.settings.accentCustom, -110)]
+    : ACCENTS[app.settings.accent] || ACCENTS.morado;
   root.style.setProperty("--accent", a);
   root.style.setProperty("--accent-2", b);
   root.style.setProperty("--accent-3", c);
@@ -167,7 +195,23 @@ export async function scan(silent = true) {
   if (!app.root) return;
   app.scanning = true;
   try {
-    app.engines = await api.scanEngines(app.root, app.extraPaths);
+    const list = await api.scanEngines(app.root, app.extraPaths);
+    saf.registerEngines(list, app.root);
+    // Motores con candado (FNF oficial en Android/data): ¿ya dieron acceso? Entonces contamos sus mods.
+    await Promise.all(
+      list
+        .filter((e) => e.locked)
+        .map(async (e) => {
+          const st = await saf.status(e.pkg).catch(() => null);
+          e.granted = Boolean(st?.granted);
+          e.sdk = st?.sdk || 0;
+          if (e.granted) {
+            const c = await saf.counts(e.path).catch(() => null);
+            if (c) Object.assign(e.folders[0], { enabled: c.enabled, disabled: c.disabled, exists: c.exists });
+          }
+        })
+    );
+    app.engines = list;
     autoLink();
     if (!silent) {
       toast(app.engines.length ? `${app.engines.length} motor(es) encontrados` : "No se encontraron motores");
@@ -266,24 +310,83 @@ export function setEngineApp(engine, pkg) {
   save("engineMeta", app.meta);
 }
 
+/** Color y fondo de la tarjeta del motor (null = como viene). */
+export function setEngineLook(engine, look) {
+  const m = app.meta[engine.path] || {};
+  app.meta[engine.path] = { ...m, look };
+  save("engineMeta", app.meta);
+}
+
+/** Versión de la base escrita a mano (si la app no la dice bien). */
+export function setEngineBase(engine, base) {
+  const m = app.meta[engine.path] || {};
+  app.meta[engine.path] = { ...m, base };
+  save("engineMeta", app.meta);
+}
+
 export function setEngineFnf(engine, fnf) {
   const m = app.meta[engine.path] || {};
   app.meta[engine.path] = { ...m, fnf };
   save("engineMeta", app.meta);
 }
 
+const PSYCH_FAMILY = ["psych", "pslice", "nova", "js"];
+const cleanVer = (v) => String(v || "").trim().replace(/^v/i, "");
+
+/** Versión que viene en el nombre de la carpeta (.PsychEnginev1.0.4 → 1.0.4). */
+function versionInName(engine) {
+  const m = `${engine.id} ${engine.name}`.match(/v?(\d+\.\d+(?:\.\d+)?[a-z]?)/i);
+  return m ? m[1] : "";
+}
+
+/**
+ * Versiones de un motor.
+ * Ojo: muchos ports de Psych traen en la app la versión de FNF (0.2.8) y no la de Psych,
+ * así que si la app dice 0.2.x, eso es la versión de FNF y la de la base se busca en otro lado.
+ */
+function engineVersions(engine, linked, m, style) {
+  const appVer = cleanVer(linked?.version);
+  let base = "";
+  let fnf = "";
+  if (engine.kind === "vslice") {
+    // En el FNF oficial la versión de la app ES la de FNF.
+    base = appVer;
+    fnf = appVer || style.fnf;
+  } else if (PSYCH_FAMILY.includes(engine.kind) || engine.kind === "codename") {
+    const looksFnf = /^0\.2(\.|$)/.test(appVer);
+    base = looksFnf ? "" : appVer;
+    fnf = looksFnf ? appVer : style.fnf;
+    if (!base) base = versionInName(engine);
+  } else {
+    base = appVer;
+    fnf = style.fnf;
+  }
+  return {
+    base: cleanVer(m.base) || base,
+    fnf: cleanVer(m.fnf) || fnf || "",
+    baseUnknown: !cleanVer(m.base) && !base,
+  };
+}
+
 /** Información para mostrar de un motor: app vinculada, ícono y versiones. */
 export function engineInfo(engine) {
   const m = app.meta[engine.path] || {};
   const linked = m.pkg ? app.apps.find((a) => a.package === m.pkg) : null;
-  const style = engineStyle[engine.kind] || engineStyle.other;
+  const baseStyle = engineStyle[engine.kind] || engineStyle.other;
+  const v = engineVersions(engine, linked, m, baseStyle);
+  const look = m.look || null;
+  const style = look?.color ? { ...baseStyle, color: look.color, glow: rgba(look.color, 0.38) } : baseStyle;
   return {
     style,
+    baseColor: baseStyle.color,
+    look,
     app: linked || null,
     icon: linked?.icon || null,
     fullName: linked?.label || engine.name,
-    baseVersion: linked?.version || "",
-    fnfVersion: m.fnf || style.fnf || "",
+    baseVersion: v.base,
+    baseUnknown: v.baseUnknown,
+    baseCustom: Boolean(m.base),
+    fnfVersion: v.fnf,
     fnfCustom: Boolean(m.fnf),
     auto: Boolean(m.auto),
   };

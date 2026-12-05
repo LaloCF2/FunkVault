@@ -164,7 +164,7 @@
     gap: 12px;
     padding: 11px 11px 11px 12px;
     border-radius: 18px;
-    background: #15111e;
+    background: var(--surface-2);
     border: 1px solid var(--line);
   }
 

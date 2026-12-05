@@ -385,6 +385,28 @@ pub(crate) fn extract_any<R: Runtime>(
     }
 }
 
+/// Motores que leen pack.json (Psych y sus derivados).
+pub const PACK_ENGINES: &[&str] = &["psych", "pslice", "nova", "js"];
+
+/// Si el mod no trae pack.json (y no es de V-Slice), crea uno con el nombre de su carpeta.
+/// Devuelve true si lo creó.
+pub fn ensure_pack_json(dir: &Path) -> bool {
+    if dir.join("pack.json").exists() || dir.join("_polymod_meta.json").exists() {
+        return false;
+    }
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Mod".into());
+    let json = serde_json::json!({
+        "name": name,
+        "description": "",
+        "restart": false,
+        "runsGlobally": false
+    });
+    match serde_json::to_string_pretty(&json) {
+        Ok(text) => fs::write(dir.join("pack.json"), text).is_ok(),
+        Err(_) => false,
+    }
+}
+
 #[tauri::command]
 pub async fn install_mod<R: Runtime>(
     app: AppHandle<R>,
@@ -422,6 +444,13 @@ pub async fn install_mod<R: Runtime>(
                 if let Some(m) = &meta {
                     let merged = crate::engines::merge_meta(crate::engines::read_meta(&dest), m);
                     let _ = crate::engines::write_meta(&dest, &merged);
+                    // Psych y derivados necesitan pack.json para mostrar el mod con nombre.
+                    let target = m.get("installedIn").and_then(|v| v.as_str()).unwrap_or("");
+                    if folder == "mods" && PACK_ENGINES.contains(&target) {
+                        if ensure_pack_json(&dest) {
+                            logs::info("pack.json creado (el mod no traía uno)");
+                        }
+                    }
                 }
                 if folder == "mods" {
                     let engine = PathBuf::from(&engine_path);
@@ -528,11 +557,15 @@ pub fn delete_temp<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), St
         // En Android la caché de Kotlin está en /data/user/0/<app>/cache, igual que la de Tauri.
         path.starts_with(&base) || path.contains("/cache/imports/") || path.contains("/cache/downloads/")
     };
-    if !(allowed(&cache) || allowed(&data)) || path.contains("..") {
+    // Copias de trabajo de FunkVault (por ejemplo, mods del FNF oficial para revisarlos).
+    let fv_temp = path.contains("/FunkVault/.temp/");
+    if !(allowed(&cache) || allowed(&data) || fv_temp) || path.contains("..") {
         return Err("Ruta temporal no permitida".into());
     }
     if p.is_file() {
         fs::remove_file(&p).map_err(|e| e.to_string())?;
+    } else if fv_temp && p.is_dir() {
+        fs::remove_dir_all(&p).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -542,4 +575,29 @@ pub fn delete_temp<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), St
 fn write_all(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut f = File::create(path)?;
     f.write_all(data)
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+
+    #[test]
+    fn creates_pack_only_when_missing() {
+        let base = std::env::temp_dir().join(format!("fvpack-{}", util::now_ms()));
+        let a = base.join("VS Hex");
+        fs::create_dir_all(a.join("songs")).unwrap();
+        assert!(ensure_pack_json(&a));
+        let t = fs::read_to_string(a.join("pack.json")).unwrap();
+        assert!(t.contains("\"VS Hex\""));
+        // Ya tiene: no se toca.
+        fs::write(a.join("pack.json"), "{\"name\":\"Otro\"}").unwrap();
+        assert!(!ensure_pack_json(&a));
+        assert!(fs::read_to_string(a.join("pack.json")).unwrap().contains("Otro"));
+        // V-Slice: no lleva pack.json.
+        let b = base.join("vs");
+        fs::create_dir_all(&b).unwrap();
+        fs::write(b.join("_polymod_meta.json"), "{}").unwrap();
+        assert!(!ensure_pack_json(&b));
+        let _ = fs::remove_dir_all(&base);
+    }
 }

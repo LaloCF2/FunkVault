@@ -104,7 +104,7 @@
     gap: 12px;
     padding: 10px 10px 10px 12px;
     border-radius: 18px;
-    background: rgba(28, 23, 41, 0.97);
+    background: color-mix(in srgb, var(--surface) 97%, transparent);
     border: 1px solid rgba(74, 222, 128, 0.35);
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
     font-size: 0.9rem;

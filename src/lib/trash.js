@@ -1,6 +1,7 @@
 // Borrar con "Deshacer": las cosas van a FunkVault/Papelera y se pueden regresar.
 import { api, errorText, log } from "./api.js";
 import { app, dirs, toast, undoToast } from "./store.svelte.js";
+import * as saf from "./saf.js";
 
 /** Regresa algo de la papelera. Devuelve la entrada restaurada o null. */
 export async function restore(entry, quiet = false) {
@@ -19,6 +20,21 @@ export async function restore(entry, quiet = false) {
  * `after()` se llama al borrar y `undone()` si lo regresan.
  */
 export async function removeMod(engine, folder, mod, { after, undone } = {}) {
+  // FNF oficial: se aparta y se borra de verdad cuando se va el aviso (se puede deshacer).
+  if (saf.isSaf(engine.path)) {
+    const h = await saf.softDelete(engine.path, folder, mod);
+    after?.();
+    undoToast(
+      `«${mod.title}» borrado`,
+      async () => {
+        await h.undo();
+        toast(`Regresado: ${mod.title}`);
+        undone?.();
+      },
+      () => h.commit()
+    );
+    return true;
+  }
   if (!app.settings.useTrash) {
     await api.deleteMod(engine.path, folder, mod.id, mod.in_disabled);
     toast(`Borrado: ${mod.title}`);
@@ -39,6 +55,27 @@ export async function removeMod(engine, folder, mod, { after, undone } = {}) {
 
 /** Borra varios mods a la vez (un solo "Deshacer" para todos). */
 export async function removeMods(engine, folder, list, { after, undone } = {}) {
+  if (saf.isSaf(engine.path)) {
+    const held = [];
+    for (const mod of list) {
+      try {
+        held.push(await saf.softDelete(engine.path, folder, mod));
+      } catch (e) {
+        log("error", `No se pudo borrar ${mod.title}: ${errorText(e)}`);
+      }
+    }
+    after?.(held.length);
+    undoToast(
+      `${held.length} mod(s) borrados`,
+      async () => {
+        for (const h of held) await h.undo().catch(() => {});
+        toast(`Regresados ${held.length} mod(s)`);
+        undone?.();
+      },
+      () => held.forEach((h) => h.commit())
+    );
+    return held.length;
+  }
   const done = [];
   for (const mod of list) {
     try {

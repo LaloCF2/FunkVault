@@ -79,6 +79,11 @@ pub struct Engine {
     /// false si se detectó solo porque tiene carpeta mods/ o addons/.
     pub known: bool,
     pub folders: Vec<ModFolder>,
+    /// true si Android no deja leer la carpeta directo (Android/data de otra app):
+    /// entonces se usa el acceso de carpeta del sistema (SAF) desde Kotlin.
+    pub locked: bool,
+    /// Paquete de la app dueña (para Android/data/<paquete>).
+    pub pkg: String,
 }
 
 #[derive(Serialize)]
@@ -189,17 +194,86 @@ fn build_engine(path: &Path, name: &str, kind: &str, known: bool) -> Engine {
 
     // En Android/data/<paquete>/files el nombre útil es el del paquete.
     let id_path = if path.file_name().map(|n| n == "files").unwrap_or(false) { path.parent().unwrap_or(path) } else { path };
+    let id = id_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let in_app_storage = path.to_string_lossy().contains("/Android/data/") || path.to_string_lossy().contains("/Android/obb/");
     Engine {
-        id: id_path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default(),
+        pkg: if in_app_storage { id.clone() } else { String::new() },
+        id,
         name: name.to_string(),
         kind: kind.to_string(),
         path: path.to_string_lossy().to_string(),
         known,
         folders,
+        locked: false,
     }
+}
+
+/// Motor dentro de Android/data/<paquete>/files que Android no deja leer directo.
+/// Se muestra igual: la interfaz pide acceso a la carpeta con el selector del sistema.
+fn locked_engine(path: &Path, name: &str, kind: &str, pkg: &str) -> Engine {
+    Engine {
+        id: pkg.to_string(),
+        name: name.to_string(),
+        kind: kind.to_string(),
+        path: path.to_string_lossy().to_string(),
+        known: true,
+        folders: vec![ModFolder {
+            name: "mods".into(),
+            path: path.join("mods").to_string_lossy().to_string(),
+            exists: true,
+            enabled: 0,
+            disabled: 0,
+        }],
+        locked: true,
+        pkg: pkg.to_string(),
+    }
+}
+
+/// Si la ruta es Android/data/<paquete> (o algo dentro), devuelve (carpeta del paquete, paquete).
+fn app_data_pkg(path: &Path) -> Option<(PathBuf, String)> {
+    let s = path.to_string_lossy().to_string();
+    for base in ["/Android/data/", "/Android/obb/"] {
+        if let Some(i) = s.find(base) {
+            let rest = &s[i + base.len()..];
+            let pkg = rest.split('/').next().unwrap_or("").to_string();
+            if pkg.is_empty() {
+                return None;
+            }
+            return Some((PathBuf::from(format!("{}{}{}", &s[..i], base, pkg)), pkg));
+        }
+    }
+    None
+}
+
+/// Nombre y tipo de un paquete conocido (o uno genérico si "suena" a FNF).
+fn app_engine_info(pkg: &str) -> (String, String) {
+    if let Some((_, n, k)) = APP_ENGINES.iter().find(|(p, _, _)| *p == pkg) {
+        return (n.to_string(), k.to_string());
+    }
+    let l = pkg.to_lowercase();
+    let kind = if l.contains("psych") { "psych" } else if l.contains("codename") { "codename" } else { "vslice" };
+    (pkg.to_string(), kind.to_string())
+}
+
+/// Arma el motor de una carpeta de app (Android/data u obb): normal si se puede leer, "con candado" si no.
+fn app_folder_engine(pkg_dir: &Path, pkg: &str) -> Option<Engine> {
+    let (name, kind) = app_engine_info(pkg);
+    // Los archivos van en <paquete>/files (Android/data) o directo en <paquete> (Android/obb).
+    for p in [pkg_dir.join("files"), pkg_dir.to_path_buf()] {
+        if p.join("mods").is_dir() && fs::read_dir(p.join("mods")).is_ok() {
+            let mut e = build_engine(&p, &name, &kind, true);
+            e.pkg = pkg.to_string();
+            return Some(e);
+        }
+    }
+    // Existe pero no se deja leer: Android 11+ con Android/data de otra app.
+    if pkg_dir.is_dir() && fs::read_dir(pkg_dir).is_err() && pkg_dir.to_string_lossy().contains("/Android/data/") {
+        return Some(locked_engine(&pkg_dir.join("files"), &name, &kind, pkg));
+    }
+    None
 }
 
 fn has_mod_folder(path: &Path) -> bool {
@@ -258,19 +332,47 @@ fn scan_engines_impl(root: String, extra_paths: Vec<String>) -> Result<Vec<Engin
         }
     }
 
-    // 3. FNF oficial (V-Slice móvil) y otras apps que guardan sus mods en Android/obb o Android/data.
-    //    Android deja entrar a Android/obb a las apps con permiso de "Instalar apps desconocidas"
-    //    (igual que los gestores de archivos), así que se maneja como cualquier otro motor.
+    // 3. FNF oficial (V-Slice móvil) y otras apps que guardan sus mods en Android/data u obb.
+    //    Si Android deja leer, se usa directo; si no (Android 11+), sale con candado y
+    //    la interfaz pide permiso de la carpeta con el selector del sistema.
     for (path, name, kind) in app_storage_engines(&root) {
         if !seen.contains(&path) {
-            engines.push(build_engine(&path, &name, &kind, true));
+            let mut e = build_engine(&path, &name, &kind, true);
+            e.pkg = path
+                .components()
+                .rev()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .find(|c| c != "files")
+                .unwrap_or_default();
+            engines.push(e);
             seen.push(path);
+        }
+    }
+    for (pkg, _, _) in APP_ENGINES {
+        let pkg_dir = root.join("Android/data").join(pkg);
+        if let Some(e) = app_folder_engine(&pkg_dir, pkg) {
+            let p = PathBuf::from(&e.path);
+            if !seen.contains(&p) {
+                seen.push(p);
+                engines.push(e);
+            }
         }
     }
 
     // 4. Carpetas agregadas a mano.
     for extra in extra_paths {
         let path = PathBuf::from(extra.trim().trim_end_matches('/'));
+        // Android/data/<paquete>: se busca su files/mods (o se pide acceso si está bloqueada).
+        if let Some((pkg_dir, pkg)) = app_data_pkg(&path) {
+            if let Some(e) = app_folder_engine(&pkg_dir, &pkg) {
+                let p = PathBuf::from(&e.path);
+                if !seen.contains(&p) {
+                    seen.push(p);
+                    engines.push(e);
+                }
+                continue;
+            }
+        }
         if path.is_dir() && !seen.contains(&path) {
             let name = path
                 .file_name()
@@ -284,11 +386,8 @@ fn scan_engines_impl(root: String, extra_paths: Vec<String>) -> Result<Vec<Engin
     Ok(engines)
 }
 
-/// Paquetes conocidos de FNF que guardan mods en Android/obb/<paquete>/mods.
+/// Paquetes conocidos de FNF que guardan mods en Android/data/<paquete>/files/mods.
 const APP_ENGINES: &[(&str, &str, &str)] = &[("me.funkin.fnf", "Friday Night Funkin' (V-Slice)", "vslice")];
-
-/// Ruta de los mods de V-Slice móvil (para avisar si falta el permiso).
-pub const VSLICE_OBB: &str = "Android/obb/me.funkin.fnf";
 
 fn app_storage_engines(root: &Path) -> Vec<(PathBuf, String, String)> {
     let mut out = Vec::new();
@@ -320,18 +419,6 @@ fn app_storage_engines(root: &Path) -> Vec<(PathBuf, String, String)> {
         }
     }
     out
-}
-
-/// ¿Se puede leer la carpeta de V-Slice? (false = falta el permiso o no está instalada/abierta)
-#[tauri::command]
-pub fn vslice_access(root: String) -> serde_json::Value {
-    let p = PathBuf::from(&root).join(VSLICE_OBB);
-    let readable = fs::read_dir(&p).is_ok();
-    serde_json::json!({
-        "path": p.to_string_lossy(),
-        "readable": readable,
-        "hasMods": p.join("mods").is_dir(),
-    })
 }
 
 /// Título y descripción de _polymod_meta.json (mods de V-Slice).
@@ -819,6 +906,18 @@ pub async fn detect_mod(engine_path: String, folder: String, mod_id: String, in_
         .map_err(|e| format!("Error interno: {e}"))
 }
 
+/// Igual que detect_mod pero con la ruta directa (copias de trabajo y explorador).
+#[tauri::command]
+pub async fn detect_path(path: String) -> Result<Detection, String> {
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() || path.contains("..") {
+        return Err("No se encontró la carpeta".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || detect_dir(&dir))
+        .await
+        .map_err(|e| format!("Error interno: {e}"))
+}
+
 #[cfg(test)]
 mod vslice_tests {
     use super::*;
@@ -842,6 +941,26 @@ mod vslice_tests {
         // Apagar = mover a disabled-mods (V-Slice solo carga mods/)
         toggle_impl(&found[0].0, "mods", "introMod", false, false).unwrap();
         assert!(root.join("Android/obb/me.funkin.fnf/disabled-mods/introMod").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn manual_android_data_path_uses_files_mods() {
+        let root = std::env::temp_dir().join(format!("fvroot2-{}", crate::util::now_ms()));
+        let m = root.join("Android/data/me.funkin.fnf/files/mods/introMod");
+        fs::create_dir_all(&m).unwrap();
+        fs::write(m.join("_polymod_meta.json"), r#"{"title": "Intro"}"#).unwrap();
+        fs::write(m.join("_polymod_icon.png"), [137u8, 80, 78, 71]).unwrap();
+        let extra = root.join("Android/data/me.funkin.fnf").to_string_lossy().to_string();
+        let found = scan_engines_impl(root.to_string_lossy().to_string(), vec![extra]).unwrap();
+        assert_eq!(found.len(), 1, "no se duplica");
+        assert!(found[0].path.ends_with("me.funkin.fnf/files"));
+        assert_eq!(found[0].kind, "vslice");
+        assert_eq!(found[0].pkg, "me.funkin.fnf");
+        assert_eq!(found[0].folders[0].enabled, 1);
+        let list = list_mods_impl(Path::new(&found[0].path), "mods");
+        assert_eq!(list.mods[0].title, "Intro");
+        assert!(list.mods[0].icon.is_some());
         let _ = fs::remove_dir_all(&root);
     }
 }

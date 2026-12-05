@@ -212,7 +212,7 @@
     grid-template-columns: repeat(var(--n), 1fr);
     padding: 7px 6px;
     border-radius: 30px;
-    background: rgba(18, 14, 28, 0.82);
+    background: color-mix(in srgb, var(--surface-2) 82%, transparent);
     border: 1px solid rgba(255, 255, 255, 0.1);
     backdrop-filter: blur(20px) saturate(1.5);
     -webkit-backdrop-filter: blur(20px) saturate(1.5);
@@ -366,6 +366,15 @@
   @keyframes pop {
     50% {
       transform: scale(1.15);
+    }
+  }
+
+  @media (min-width: 760px) {
+    nav {
+      left: 50%;
+      right: auto;
+      width: 520px;
+      margin-left: -260px;
     }
   }
 </style>

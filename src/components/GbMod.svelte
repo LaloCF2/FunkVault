@@ -74,7 +74,7 @@
       {#if mod.images.length}
         <div class="gallery rise">
           {#each mod.images as img}
-            <img src={img} alt="" loading="lazy" />
+            <img src={img} alt="" loading="lazy" decoding="async" />
           {/each}
         </div>
       {/if}
@@ -132,7 +132,7 @@
     position: fixed;
     inset: 0;
     z-index: 10;
-    background: #08070e;
+    background: var(--panel);
     display: flex;
     flex-direction: column;
     padding-top: var(--top);
@@ -361,5 +361,17 @@
   .error button {
     margin-left: 8px;
     text-decoration: underline;
+  }
+
+  @media (min-width: 760px) {
+    header,
+    .scroll {
+      padding-left: max(24px, calc((100vw - 860px) / 2));
+      padding-right: max(24px, calc((100vw - 860px) / 2));
+    }
+
+    .gallery img {
+      height: 260px;
+    }
   }
 </style>

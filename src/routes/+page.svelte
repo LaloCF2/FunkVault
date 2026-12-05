@@ -7,6 +7,8 @@
   import { replaceState } from "$app/navigation";
   import Permission from "../components/Permission.svelte";
   import EngineCard from "../components/EngineCard.svelte";
+  import EngineLook from "../components/EngineLook.svelte";
+  import DataAsk from "../components/DataAsk.svelte";
   import EngineDetail from "../components/EngineDetail.svelte";
   import BottomNav from "../components/BottomNav.svelte";
   import Explore from "../components/Explore.svelte";
@@ -54,10 +56,12 @@
   let lastAppsLoad = 0;
 
   // Bienvenida: una sola vez (también a quien viene de la v0.5).
-  const upgraded = load("settings", null) !== null || load("engineMeta", null) !== null;
-  let showWelcome = $state(!load("welcomeSeen", false));
+  const upgraded = load("settings", null) !== null || load("engineMeta", null) !== null || load("welcomeSeen", false);
+  // Se vuelve a mostrar una vez en cada versión con novedades (la clave cambia).
+  const WELCOME_KEY = "welcomeSeen07";
+  let showWelcome = $state(!load(WELCOME_KEY, false));
   function welcomeDone() {
-    save("welcomeSeen", true);
+    save(WELCOME_KEY, true);
     showWelcome = false;
   }
 
@@ -66,6 +70,8 @@
   let linkText = $state("");
   let linkBusy = $state(false);
   let updatesOpen = $state(false);
+  // Personalizar tarjeta (mantener presionado un motor)
+  let lookEngine = $state(null);
 
   async function pasteLink() {
     try {
@@ -93,41 +99,6 @@
     { label: "Buscar motores", icon: "refresh", color: "var(--ok)", run: () => scan(false) },
     { label: "Papelera", icon: "trash", color: "var(--accent-2)", run: () => openLayer({ layer: "trash" }) },
   ];
-
-  // ---------- FNF oficial (V-Slice móvil) ----------
-  // Sus mods viven en Android/obb/me.funkin.fnf/mods. Android deja entrar ahí con el permiso
-  // "Instalar apps desconocidas" (como los gestores de archivos).
-  const VSLICE_PKG = "me.funkin.fnf";
-  let vslice = $state(null); // null | { state: "permission" | "open" }
-
-  async function checkVslice() {
-    vslice = null;
-    if (app.engines.some((e) => e.kind === "vslice")) return;
-    const installed = app.apps.some((a) => a.package === VSLICE_PKG);
-    if (!installed) return;
-    const acc = await api.vsliceAccess(app.root).catch(() => null);
-    if (acc?.readable && acc.hasMods) {
-      scan(true);
-      return;
-    }
-    const perm = await api.native("canInstallApks").catch(() => null);
-    vslice = { state: perm?.allowed === false || !acc?.readable ? "permission" : "open" };
-  }
-
-  async function grantVslice() {
-    haptic();
-    await api.native("openInstallSettings").catch((e) => toast(errorText(e), "error"));
-  }
-
-  function openVsliceGame() {
-    api.launchApp(VSLICE_PKG).catch((e) => toast(errorText(e), "error"));
-  }
-
-  $effect(() => {
-    // Se revisa cada vez que cambian los motores o se cargan las apps.
-    const _ = [app.engines.length, app.appsLoaded];
-    if (view === "ready") untrack(() => checkVslice());
-  });
 
   async function refreshHome() {
     await scan(false);
@@ -376,9 +347,7 @@
 
 {#if view === "loading"}
   <div class="center">
-    <div class="logo-pulse">
-      <svg viewBox="0 0 100 100" width="46" height="46"><path d="M50 8 L92 50 L66 50 L66 92 L34 92 L34 50 L8 50 Z" fill="#fff" /></svg>
-    </div>
+    <img class="logo-pulse" src="/logo.png" alt="FunkVault" />
   </div>
 {:else if view === "permission"}
   <Permission onRequest={requestAccess} onRetry={checkPermission} busy={requesting} error={permError} />
@@ -448,7 +417,7 @@
       <h2 class="section-title rise" style="--d:160ms">Tus motores</h2>
       <section class="list">
         {#each app.engines as engine, i (engine.path)}
-          <EngineCard {engine} index={i} onOpen={openEngine} />
+          <EngineCard {engine} index={i} onOpen={openEngine} onLong={(e) => (lookEngine = e)} />
         {:else}
           {#if app.scanning}
             {#each [0, 1] as i}<div class="skel engine-skel" style="animation-delay:{i * 120}ms"></div>{/each}
@@ -462,32 +431,6 @@
           {/if}
         {/each}
       </section>
-
-      {#if vslice}
-        <div class="vs-card rise">
-          <div class="vs-top">
-            <span class="vs-ico">FNF</span>
-            <span class="vs-txt">
-              <b>Friday Night Funkin' (V-Slice)</b>
-              <small>
-                {#if vslice.state === "permission"}
-                  Encontré el FNF oficial. Para ver y meter sus mods, dale a FunkVault el permiso de <b>Instalar apps desconocidas</b> (así entran los gestores de archivos a su carpeta). Si después no aparece, cierra y abre FunkVault.
-                {:else}
-                  Ya tengo permiso. Abre el juego una vez para que cree su carpeta de mods y regresa.
-                {/if}
-              </small>
-            </span>
-          </div>
-          <div class="vs-btns">
-            {#if vslice.state === "permission"}
-              <button class="btn-main vsb" onclick={grantVslice}><Icon name="shield" size={17} /> Dar permiso</button>
-            {:else}
-              <button class="btn-main vsb" onclick={openVsliceGame}><Icon name="play" size={16} /> Abrir el juego</button>
-            {/if}
-            <button class="btn-ghost vsb" onclick={() => { scan(false); checkVslice(); }}><Icon name="refresh" size={16} /> Revisar</button>
-          </div>
-        </div>
-      {/if}
 
       <section class="add rise" style="--d:200ms">
         <button class="add-toggle" onclick={() => (showAdd = !showAdd)}>
@@ -619,6 +562,10 @@
   <Welcome onDone={welcomeDone} {upgraded} version={updates.current} />
 {/if}
 
+<DataAsk />
+
+<EngineLook engine={lookEngine} open={Boolean(lookEngine)} onClose={() => (lookEngine = null)} />
+
 <Snackbar lifted={job.active && layer?.layer !== "import"} />
 
 <style>
@@ -629,12 +576,9 @@
   }
 
   .logo-pulse {
-    width: 92px;
-    height: 92px;
+    width: 96px;
+    height: 96px;
     border-radius: 28px;
-    display: grid;
-    place-items: center;
-    background: linear-gradient(135deg, var(--accent), var(--accent-2));
     animation: breathe 1.4s ease-in-out infinite;
   }
 
@@ -779,11 +723,6 @@
     flex-direction: column;
     gap: 14px;
   }
-
-
-
-
-
 
   .add {
     margin-top: 18px;
@@ -949,11 +888,6 @@
     text-overflow: ellipsis;
   }
 
-
-
-
-
-
   .hello {
     display: flex;
     align-items: center;
@@ -1078,70 +1012,6 @@
   .promo-text small {
     color: var(--muted);
     font-size: 0.78rem;
-  }
-
-
-
-  .vs-card {
-    margin-top: 14px;
-    padding: 14px;
-    border-radius: var(--radius);
-    background:
-      linear-gradient(140deg, rgba(18, 250, 5, 0.12), rgba(255, 255, 255, 0.02) 60%) padding-box,
-      linear-gradient(#110e19, #110e19) padding-box,
-      linear-gradient(140deg, #12fa05, transparent 70%) border-box;
-    border: 1px solid transparent;
-  }
-
-  .vs-top {
-    display: flex;
-    gap: 12px;
-  }
-
-  .vs-ico {
-    width: 48px;
-    height: 48px;
-    flex: none;
-    border-radius: 15px;
-    display: grid;
-    place-items: center;
-    font-weight: 900;
-    font-size: 0.85rem;
-    color: #0b0912;
-    background: linear-gradient(135deg, #12fa05, #2ee6ff);
-  }
-
-  .vs-txt b {
-    display: block;
-  }
-
-  .vs-txt small {
-    display: block;
-    margin-top: 3px;
-    color: var(--muted);
-    font-size: 0.8rem;
-    line-height: 1.45;
-  }
-
-  .vs-txt small b {
-    display: inline;
-    color: var(--text);
-  }
-
-  .vs-btns {
-    display: grid;
-    grid-template-columns: 1.3fr 1fr;
-    gap: 8px;
-    margin-top: 12px;
-  }
-
-  .vsb {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    padding: 12px;
-    border-radius: 14px;
   }
 
   .engine-skel {
@@ -1314,5 +1184,30 @@
   }
 
 
+
+  @media (min-width: 760px) {
+    main {
+      max-width: 1040px;
+      padding-left: 28px;
+      padding-right: 28px;
+    }
+
+    .list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .list > :global(.empty),
+    .list > :global(div:only-child) {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (min-width: 1200px) {
+    .list {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
 </style>
 

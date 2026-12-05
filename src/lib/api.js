@@ -1,6 +1,7 @@
 // Puente entre la interfaz y el código Rust/Kotlin.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import * as saf from "./saf.js";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -49,8 +50,7 @@ async function demoCall(cmd) {
   if (cmd === "mods_usage") return demo.mods.mods.map((m, i) => ({ ...m, size: (i + 1) * 48e6, files: 300 * (i + 1) }));
   if (cmd === "fv_read_text") return "";
   if (cmd === "audit_mod") return { size: 182e6, files: 1240, images: 400, images_size: 120e6, audio: 30, audio_size: 50e6, videos: 1, videos_size: 12e6, shaders: 3, scripts: 12, songs: 6, weeks: 2, issues: [{ level: "warn", path: "images/bg/stage.png", text: "5000×3000: más de 4096 px, puede fallar en gama baja", size: 9e6 }] };
-  if (cmd === "app_version") return "0.6.0";
-  if (cmd === "vslice_access") return { readable: false, hasMods: false, path: "" };
+  if (cmd === "app_version") return "0.7.0";
   if (cmd === "list_trash") return [{ id: "1-demo", kind: "mod", title: "VS Demo", original: "/x/mods/VS Demo", deleted_at: Date.now() - 7200e3, size: 52e6, is_dir: true }];
   if (cmd === "trash_mod" || cmd === "trash_file") return { id: "demo", title: "demo" };
   if (cmd === "check_mod") return { files: 120, checked: 80, fixable: 1, fixed: 0, items: [{ level: "fixable", path: "data/hex/hex.json", text: "JSON con comas de más" }, { level: "warn", path: "scripts/glitch.lua", text: "Falta «end» para el «if» de la línea 12" }] };
@@ -68,6 +68,22 @@ async function call(cmd, args = {}) {
     if (!QUIET.has(cmd)) log("error", `${cmd}: ${errorText(e)}`);
     throw e;
   }
+}
+
+/** Igual que call(), pero para lo que pasa por la carpeta del FNF oficial (SAF). */
+async function viaSaf(name, p) {
+  try {
+    return await p;
+  } catch (e) {
+    log("error", `${name}: ${errorText(e)}`);
+    throw e;
+  }
+}
+
+/** Herramientas que trabajan con la ruta de un mod: si está en la carpeta del FNF oficial, se usa una copia. */
+function onPath(modPath, cmd, fn, opts) {
+  if (!saf.safPath(modPath)) return fn(modPath);
+  return viaSaf(cmd, saf.withLocalCopy(modPath, fn, opts));
 }
 
 export function errorText(e) {
@@ -98,20 +114,34 @@ export const api = {
   native: (cmd, args = {}) => call("native_call", { cmd, args }),
 
   scanEngines: (root, extraPaths) => call("scan_engines", { root, extraPaths }),
-  listMods: (enginePath, folder) => call("list_mods", { enginePath, folder }),
+  listMods: (enginePath, folder) =>
+    saf.isSaf(enginePath) ? viaSaf("list_mods", saf.listMods(enginePath, folder)) : call("list_mods", { enginePath, folder }),
   toggleMod: (enginePath, folder, modId, enable, inDisabled) =>
-    call("toggle_mod", { enginePath, folder, modId, enable, inDisabled }),
+    saf.isSaf(enginePath)
+      ? viaSaf("toggle_mod", saf.toggleMod(enginePath, folder, modId, enable))
+      : call("toggle_mod", { enginePath, folder, modId, enable, inDisabled }),
   deleteMod: (enginePath, folder, modId, inDisabled) =>
-    call("delete_mod", { enginePath, folder, modId, inDisabled }),
+    saf.isSaf(enginePath)
+      ? viaSaf("delete_mod", saf.deleteMod(enginePath, folder, modId, inDisabled))
+      : call("delete_mod", { enginePath, folder, modId, inDisabled }),
   renameMod: (enginePath, folder, modId, newName, inDisabled) =>
-    call("rename_mod", { enginePath, folder, modId, newName, inDisabled }),
+    saf.isSaf(enginePath)
+      ? viaSaf("rename_mod", saf.renameMod(enginePath, folder, modId, newName, inDisabled))
+      : call("rename_mod", { enginePath, folder, modId, newName, inDisabled }),
   movePriority: (enginePath, modId, delta) => call("move_mod_priority", { enginePath, modId, delta }),
   setModsOrder: (enginePath, order) => call("set_mods_order", { enginePath, order }),
-  transferMod: (args) => call("transfer_mod", args),
+  transferMod: (args) => transferMod(args),
   setModMeta: (enginePath, folder, modId, inDisabled, meta) =>
-    call("set_mod_meta", { enginePath, folder, modId, inDisabled, meta }),
+    saf.isSaf(enginePath)
+      ? viaSaf("set_mod_meta", saf.setModMeta(enginePath, folder, modId, inDisabled, meta))
+      : call("set_mod_meta", { enginePath, folder, modId, inDisabled, meta }),
   detectMod: (enginePath, folder, modId, inDisabled) =>
-    call("detect_mod", { enginePath, folder, modId, inDisabled }),
+    saf.isSaf(enginePath)
+      ? viaSaf(
+          "detect_mod",
+          saf.withLocalCopy(`${enginePath}/${inDisabled ? "disabled-" + folder : folder}/${modId}`, (local) => call("detect_path", { path: local }))
+        )
+      : call("detect_mod", { enginePath, folder, modId, inDisabled }),
 
   httpText: (url) => call("http_text", { url }),
   analyze: (path) => call("analyze_archive", { path }),
@@ -123,25 +153,31 @@ export const api = {
   listDownloads: (dir) => call("list_downloads", { dir }),
   deleteDownload: (path) => call("delete_download", { path }),
   renameDownload: (path, newName) => call("rename_download", { path, newName }),
-  exportMod: (modPath, outDir) => call("export_mod", { modPath, outDir }),
+  exportMod: (modPath, outDir) => onPath(modPath, "export_mod", (p) => call("export_mod", { modPath: p, outDir })),
 
   // Herramientas
-  readText: (path) => call("fv_read_text", { path }),
-  writeText: (path, text) => call("fv_write_text", { path, text }),
-  modsUsage: (enginePath, folder) => call("mods_usage", { enginePath, folder }),
-  applyProfile: (enginePath, folder, enabled) => call("apply_profile", { enginePath, folder, enabled }),
-  backupEngine: (id, enginePath, engineName, outDir) => call("backup_engine", { id, enginePath, engineName, outDir }),
+  readText: (path) => (saf.safPath(path) ? viaSaf("fv_read_text", saf.readText(path)) : call("fv_read_text", { path })),
+  writeText: (path, text) => (saf.safPath(path) ? viaSaf("fv_write_text", saf.writeText(path, text)) : call("fv_write_text", { path, text })),
+  modsUsage: (enginePath, folder) =>
+    saf.isSaf(enginePath) ? viaSaf("mods_usage", saf.modsUsage(enginePath, folder)) : call("mods_usage", { enginePath, folder }),
+  applyProfile: (enginePath, folder, enabled) =>
+    saf.isSaf(enginePath) ? viaSaf("apply_profile", saf.applyProfile(enginePath, folder, enabled)) : call("apply_profile", { enginePath, folder, enabled }),
+  backupEngine: (id, enginePath, engineName, outDir) =>
+    saf.isSaf(enginePath)
+      ? viaSaf("backup_engine", saf.withLocalCopy(enginePath, (p) => call("backup_engine", { id, enginePath: p, engineName, outDir })))
+      : call("backup_engine", { id, enginePath, engineName, outDir }),
   backupInfo: (path) => call("backup_info", { path }),
   restoreBackup: (id, path, enginePath) => call("restore_backup", { id, path, enginePath }),
-  auditMod: (modPath) => call("audit_mod", { modPath }),
+  auditMod: (modPath) => onPath(modPath, "audit_mod", (p) => call("audit_mod", { modPath: p })),
   rarSupported: () => call("rar_supported").catch(() => false),
   pcScan: (path) => call("pc_scan", { path }),
   pcConvert: (args) => call("pc_convert", args),
   readEntryB64: (path, entry) => call("read_entry_b64", { path, entry }),
   writePackPng: (modPath, b64) => call("write_pack_png", { modPath, b64 }),
-  checkMod: (modPath, fix, backupDir) => call("check_mod", { modPath, fix, backupDir }),
+  checkMod: (modPath, fix, backupDir) =>
+    onPath(modPath, "check_mod", (p) => call("check_mod", { modPath: p, fix, backupDir }), { syncBack: fix }),
   version: () => call("app_version"),
-  vsliceAccess: (root) => call("vslice_access", { root }),
+  detectPath: (path) => call("detect_path", { path }),
 
   // Papelera
   trashMod: (enginePath, folder, modId, inDisabled, trashDir, title) =>
@@ -152,12 +188,13 @@ export const api = {
   purgeTrash: (trashDir, id = "") => call("purge_trash", { trashDir, id }),
 
   // Modo creador
-  readPack: (modPath) => call("read_pack", { modPath }),
-  writePack: (modPath, text) => call("write_pack", { modPath, text }),
+  readPack: (modPath) => onPath(modPath, "read_pack", (p) => call("read_pack", { modPath: p })),
+  writePack: (modPath, text) => onPath(modPath, "write_pack", (p) => call("write_pack", { modPath: p, text }), { syncBack: true }),
   compareMods: (a, b) => call("compare_mods", { a, b }),
   pngAvailable: () => call("png_optimizer_available").catch(() => false),
-  optimizePngs: (id, modPath, backupDir) => call("optimize_pngs", { id, modPath, backupDir }),
-  copyForEdit: (modPath, rel, outDir) => call("copy_for_edit", { modPath, rel, outDir }),
+  optimizePngs: (id, modPath, backupDir) =>
+    onPath(modPath, "optimize_pngs", (p) => call("optimize_pngs", { id, modPath: p, backupDir }), { syncBack: true }),
+  copyForEdit: (modPath, rel, outDir) => onPath(modPath, "copy_for_edit", (p) => call("copy_for_edit", { modPath: p, rel, outDir })),
 
   /** Abre un enlace en el navegador del móvil. */
   openUrl: (url) => {
@@ -171,6 +208,28 @@ export const api = {
   getLogs: () => call("get_logs"),
   clearLogs: () => call("clear_logs"),
 };
+
+/** Mover o copiar un mod entre motores (también hacia/desde la carpeta del FNF oficial). */
+async function transferMod(args) {
+  const fromSaf = saf.isSaf(args.fromEngine);
+  const toSaf = saf.isSaf(args.toEngine);
+  if (!fromSaf && !toSaf) return call("transfer_mod", args);
+  const fromPath = `${args.fromEngine}/${args.inDisabled ? "disabled-" + args.fromFolder : args.fromFolder}/${args.modId}`;
+  return viaSaf(
+    "transfer_mod",
+    (async () => {
+      if (fromSaf && toSaf) throw new Error("No se puede pasar de una carpeta de app a otra");
+      if (fromSaf) {
+        const dest = await saf.copyOut(fromPath, `${args.toEngine}/${args.toFolder}`);
+        if (!args.copy) await saf.deleteMod(args.fromEngine, args.fromFolder, args.modId, args.inDisabled);
+        return dest;
+      }
+      await saf.copyIn(args.toEngine, fromPath, args.toFolder);
+      if (!args.copy) await call("delete_mod", { enginePath: args.fromEngine, folder: args.fromFolder, modId: args.modId, inDisabled: args.inDisabled });
+      return `${args.toEngine}/${args.toFolder}/${args.modId}`;
+    })()
+  );
+}
 
 /** Escucha el progreso de descargas y extracciones. Devuelve la función para dejar de escuchar. */
 export async function onProgress(cb) {

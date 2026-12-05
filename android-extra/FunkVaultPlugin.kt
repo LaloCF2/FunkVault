@@ -21,6 +21,12 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.activity.result.ActivityResult
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.provider.DocumentsContract
+import android.content.Context
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -44,6 +50,23 @@ class DownloadArgs {
     var fileName: String? = null
     var title: String? = null
     var destDir: String? = null
+    var cookie: String? = null
+    var userAgent: String? = null
+    var referer: String? = null
+    var wifiOnly: Boolean = false
+}
+
+@InvokeArg
+class SafArgs {
+    var pkg: String? = null
+    var rel: String? = null
+    var to: String? = null
+    var name: String? = null
+    var local: String? = null
+    var text: String? = null
+    var b64: String? = null
+    var max: Long = 0
+    var dirs: Array<String>? = null
 }
 
 @InvokeArg
@@ -421,7 +444,11 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
                 fileName = a.fileName,
                 title = a.title ?: "Mod",
                 destDir = a.destDir ?: throw Exception("Falta la carpeta de destino"),
+                cookie = a.cookie,
+                userAgent = a.userAgent,
             )
+            job.referer = a.referer
+            job.wifiOnly = a.wifiOnly
             DownloadService.enqueue(activity, job)
             val ret = JSObject()
             ret.put("id", job.id)
@@ -446,6 +473,7 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
             o.put("name", j.name)
             o.put("error", j.error)
             o.put("speed", j.speed)
+            o.put("wifiOnly", j.wifiOnly)
             o.put("created", j.created)
             arr.put(o)
         }
@@ -472,6 +500,13 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
     fun resumeDownload(invoke: Invoke) {
         val a = invoke.parseArgs(IdArgs::class.java)
         a.id?.let { DownloadService.resume(activity, it) }
+        invoke.resolve(JSObject())
+    }
+
+    @Command
+    fun downloadNow(invoke: Invoke) {
+        val a = invoke.parseArgs(IdArgs::class.java)
+        a.id?.let { DownloadService.now(activity, it) }
         invoke.resolve(JSObject())
     }
 
@@ -584,5 +619,303 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
         } catch (e: Exception) {
             invoke.reject(e.message ?: "No se pudo compartir")
         }
+    }
+
+    // ---------- Internet: ¿Wi-Fi o datos? ----------
+
+    @Command
+    fun netInfo(invoke: Invoke) {
+        val ret = JSObject()
+        try {
+            val cm = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val net = if (Build.VERSION.SDK_INT >= 23) cm.activeNetwork else null
+            val caps = if (net != null) cm.getNetworkCapabilities(net) else null
+            ret.put("online", caps != null || (Build.VERSION.SDK_INT < 23 && cm.activeNetworkInfo?.isConnected == true))
+            ret.put("wifi", caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true)
+            ret.put("cellular", caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true)
+            ret.put("metered", cm.isActiveNetworkMetered)
+        } catch (e: Exception) {
+            ret.put("online", true)
+            ret.put("wifi", true)
+            ret.put("cellular", false)
+            ret.put("metered", false)
+        }
+        invoke.resolve(ret)
+    }
+
+    // ---------- MediaFire con navegador invisible ----------
+
+    @Command
+    fun resolveWeb(invoke: Invoke) {
+        val a = invoke.parseArgs(UrlArgs::class.java)
+        val url = a.url ?: return invoke.reject("Falta el enlace")
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return invoke.reject("Enlace no permitido")
+        WebResolver.resolve(activity, url, 35000) { r, err ->
+            if (r == null) {
+                invoke.reject(err ?: "No se pudo sacar el enlace")
+            } else {
+                val o = JSObject()
+                o.put("url", r.url)
+                o.put("cookie", r.cookie)
+                o.put("userAgent", r.userAgent)
+                o.put("referer", r.referer)
+                invoke.resolve(o)
+            }
+        }
+    }
+
+    // ---------- Elegir un comprimido del móvil ----------
+
+    @Command
+    fun pickArchive(invoke: Invoke) {
+        try {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            i.addCategory(Intent.CATEGORY_OPENABLE)
+            i.type = "*/*"
+            i.putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf(
+                    "application/zip", "application/x-zip-compressed", "application/x-7z-compressed",
+                    "application/x-rar-compressed", "application/vnd.rar", "application/octet-stream",
+                    "application/vnd.android.package-archive"
+                )
+            )
+            startActivityForResult(invoke, i, "pickArchiveResult")
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "No se pudo abrir el selector de archivos")
+        }
+    }
+
+    @ActivityCallback
+    fun pickArchiveResult(invoke: Invoke, result: ActivityResult) {
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) {
+            val r = JSObject()
+            r.put("cancelled", true)
+            invoke.resolve(r)
+            return
+        }
+        val name = displayName(uri)
+        Thread {
+            try {
+                val dir = File(activity.cacheDir, "imports")
+                dir.mkdirs()
+                val out = File(dir, System.currentTimeMillis().toString() + "-" + name)
+                val input = activity.contentResolver.openInputStream(uri) ?: throw Exception("No se pudo abrir el archivo")
+                input.use { inp -> FileOutputStream(out).use { o -> inp.copyTo(o, 256 * 1024) } }
+                val r = JSObject()
+                r.put("path", out.absolutePath)
+                r.put("name", name)
+                invoke.resolve(r)
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "No se pudo copiar el archivo")
+            }
+        }.start()
+    }
+
+    // ---------- Carpetas de Android/data (FNF oficial) ----------
+
+    private fun saf(invoke: Invoke): SafArgs {
+        val a = invoke.parseArgs(SafArgs::class.java)
+        if (a.pkg.isNullOrBlank() || a.pkg!!.contains('/')) throw Exception("Paquete no válido")
+        return a
+    }
+
+    private fun safRun(invoke: Invoke, block: (SafArgs) -> JSObject) {
+        Thread {
+            try {
+                invoke.resolve(block(saf(invoke)))
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "Error con la carpeta")
+            }
+        }.start()
+    }
+
+    @Command
+    fun safStatus(invoke: Invoke) {
+        try {
+            val a = saf(invoke)
+            val r = JSObject()
+            val t = Saf.tree(activity, a.pkg!!)
+            r.put("granted", t != null)
+            r.put("sdk", Build.VERSION.SDK_INT)
+            invoke.resolve(r)
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "Error")
+        }
+    }
+
+    private var safPending: String? = null
+
+    @Command
+    fun safRequest(invoke: Invoke) {
+        try {
+            val a = saf(invoke)
+            safPending = a.pkg
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            i.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
+            if (Build.VERSION.SDK_INT >= 26) i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Saf.initialUri(a.pkg!!))
+            startActivityForResult(invoke, i, "safResult")
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "No se pudo abrir el selector de carpetas")
+        }
+    }
+
+    @ActivityCallback
+    fun safResult(invoke: Invoke, result: ActivityResult) {
+        val pkg = safPending ?: ""
+        val r = JSObject()
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) {
+            r.put("granted", false)
+            r.put("reason", "cancel")
+            invoke.resolve(r)
+            return
+        }
+        if (!Saf.covers(uri, pkg)) {
+            r.put("granted", false)
+            r.put("reason", "wrong")
+            r.put("picked", try { DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { "" })
+            invoke.resolve(r)
+            return
+        }
+        try {
+            Saf.takePermission(activity, uri)
+            Saf.remember(activity, pkg, uri)
+            r.put("granted", true)
+        } catch (e: Exception) {
+            r.put("granted", false)
+            r.put("reason", e.message ?: "error")
+        }
+        invoke.resolve(r)
+    }
+
+    /** Lista los mods de V-Slice de una vez (nombre, meta, ícono y datos de FunkVault). */
+    @Command
+    fun safListMods(invoke: Invoke) = safRun(invoke) { a ->
+        val pkg = a.pkg!!
+        val arr = JSONArray()
+        for (dir in a.dirs ?: arrayOf("files/mods")) {
+            val items = Saf.list(activity, pkg, dir) ?: continue
+            for (it in items) {
+                if (!it.dir) continue
+                val base = "$dir/${it.name}"
+                val children = Saf.list(activity, pkg, base) ?: emptyList()
+                val names = children.associateBy { c -> c.name }
+                val o = JSObject()
+                o.put("id", it.name)
+                o.put("dir", dir)
+                o.put("modified", it.modified)
+                o.put("children", JSONArray(children.map { c -> c.name + if (c.dir) "/" else "" }))
+                names["_polymod_meta.json"]?.let { _ ->
+                    Saf.readBytes(activity, pkg, "$base/_polymod_meta.json", 200_000)?.let { b -> o.put("polymod", String(b)) }
+                }
+                names["pack.json"]?.let { _ ->
+                    Saf.readBytes(activity, pkg, "$base/pack.json", 200_000)?.let { b -> o.put("pack", String(b)) }
+                }
+                names[".funkvault.json"]?.let { _ ->
+                    Saf.readBytes(activity, pkg, "$base/.funkvault.json", 200_000)?.let { b -> o.put("fv", String(b)) }
+                }
+                val icon = names["_polymod_icon.png"] ?: names["pack.png"]
+                if (icon != null && icon.size in 1..400_000) {
+                    Saf.readBytes(activity, pkg, "$base/${icon.name}", 400_000)?.let { b -> o.put("icon", "data:image/png;base64," + Saf.b64(b)) }
+                }
+                arr.put(o)
+            }
+        }
+        val r = JSObject()
+        r.put("mods", arr)
+        r
+    }
+
+    @Command
+    fun safList(invoke: Invoke) = safRun(invoke) { a ->
+        val items = Saf.list(activity, a.pkg!!, a.rel ?: "")
+        val r = JSObject()
+        r.put("exists", items != null)
+        r.put("items", JSONArray((items ?: emptyList()).map { i ->
+            val o = JSObject()
+            o.put("name", i.name)
+            o.put("dir", i.dir)
+            o.put("size", i.size)
+            o.put("modified", i.modified)
+            o
+        }))
+        r
+    }
+
+    @Command
+    fun safRead(invoke: Invoke) = safRun(invoke) { a ->
+        val b = Saf.readBytes(activity, a.pkg!!, a.rel ?: "", if (a.max > 0) a.max else 5_000_000)
+        val r = JSObject()
+        r.put("exists", b != null)
+        if (b != null) {
+            if (a.name == "b64") r.put("b64", Saf.b64(b)) else r.put("text", String(b))
+        }
+        r
+    }
+
+    @Command
+    fun safWrite(invoke: Invoke) = safRun(invoke) { a ->
+        val data = a.b64?.let { android.util.Base64.decode(it, android.util.Base64.DEFAULT) } ?: (a.text ?: "").toByteArray()
+        Saf.writeBytes(activity, a.pkg!!, a.rel ?: throw Exception("Falta la ruta"), data)
+        JSObject()
+    }
+
+    @Command
+    fun safMkdirs(invoke: Invoke) = safRun(invoke) { a ->
+        Saf.mkdirs(activity, a.pkg!!, a.rel ?: "")
+        JSObject()
+    }
+
+    @Command
+    fun safDelete(invoke: Invoke) = safRun(invoke) { a ->
+        Saf.delete(activity, a.pkg!!, a.rel ?: throw Exception("Falta la ruta"))
+        JSObject()
+    }
+
+    @Command
+    fun safRename(invoke: Invoke) = safRun(invoke) { a ->
+        Saf.rename(activity, a.pkg!!, a.rel ?: throw Exception("Falta la ruta"), a.name ?: throw Exception("Falta el nombre"))
+        JSObject()
+    }
+
+    @Command
+    fun safMove(invoke: Invoke) = safRun(invoke) { a ->
+        Saf.move(activity, a.pkg!!, a.rel ?: throw Exception("Falta la ruta"), a.to ?: "")
+        JSObject()
+    }
+
+    @Command
+    fun safCopyIn(invoke: Invoke) = safRun(invoke) { a ->
+        val f = File(a.local ?: throw Exception("Falta el archivo"))
+        if (!f.exists()) throw Exception("No existe ${f.name}")
+        val n = Saf.copyIn(activity, a.pkg!!, f, a.to ?: "")
+        val r = JSObject()
+        r.put("files", n)
+        r
+    }
+
+    @Command
+    fun safCopyOut(invoke: Invoke) = safRun(invoke) { a ->
+        val dir = File(a.local ?: throw Exception("Falta la carpeta"))
+        dir.mkdirs()
+        val out = Saf.copyOut(activity, a.pkg!!, a.rel ?: throw Exception("Falta la ruta"), dir)
+        val r = JSObject()
+        r.put("path", out.absolutePath)
+        r
+    }
+
+    @Command
+    fun safUsage(invoke: Invoke) = safRun(invoke) { a ->
+        val u = Saf.usage(activity, a.pkg!!, a.rel ?: "")
+        val r = JSObject()
+        r.put("size", u[0])
+        r.put("files", u[1])
+        r
     }
 }

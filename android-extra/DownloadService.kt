@@ -33,8 +33,13 @@ class DownloadJob(
     val fileName: String?,
     val title: String,
     val destDir: String,
+    /** Cookies y navegador con que se sacó el enlace (MediaFire con navegador invisible). */
+    val cookie: String? = null,
+    val userAgent: String? = null,
 ) {
-    /** queued | running | paused | done | error | cancelled */
+    /** Esperar a tener Wi-Fi antes de bajar (para no gastar datos). */
+    @Volatile var wifiOnly: Boolean = false
+    /** queued | waiting (esperando Wi-Fi) | running | paused | done | error | cancelled */
     @Volatile var status: String = "queued"
     @Volatile var done: Long = 0
     @Volatile var total: Long = 0
@@ -107,13 +112,20 @@ class DownloadService : Service() {
         fun pause(id: String) {
             jobs[id]?.let {
                 when (it.status) {
-                    "running" -> it.pauseRequested = true
+                    "running", "waiting" -> it.pauseRequested = true
                     "queued" -> {
                         queue.remove(it)
                         it.status = "paused"
                     }
                 }
             }
+        }
+
+        /** Quitar "solo con Wi-Fi": baja ya aunque sea con datos. */
+        fun now(ctx: Context, id: String) {
+            val j = jobs[id] ?: return
+            j.wifiOnly = false
+            if (j.status == "paused" || j.status == "error") resume(ctx, id)
         }
 
         /** Reanudar una pausada o reintentar una que falló. */
@@ -163,6 +175,10 @@ class DownloadService : Service() {
                 continue
             }
             if (job.status == "paused") continue
+            if (job.wifiOnly && !waitForWifi(job)) {
+                if (job.cancelled) job.status = "cancelled"
+                continue
+            }
             job.status = "running"
             job.speed = 0
             var tries = 0
@@ -200,6 +216,42 @@ class DownloadService : Service() {
         stopSelf()
     }
 
+    private fun metered(): Boolean = try {
+        (getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).isActiveNetworkMetered
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Espera a que haya Wi-Fi. false si la cancelaron o pausaron mientras esperaba. */
+    private fun waitForWifi(job: DownloadJob): Boolean {
+        if (!metered()) return true
+        job.status = "waiting"
+        try {
+            NotificationManagerCompat.from(this).notify(
+                ONGOING_ID,
+                NotificationCompat.Builder(this, CHANNEL)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle(job.title)
+                    .setContentText("Esperando Wi-Fi para no gastar tus datos")
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(openAppIntent(null, 1))
+                    .build()
+            )
+        } catch (e: SecurityException) { }
+        while (metered()) {
+            if (job.cancelled) return false
+            if (job.pauseRequested || !job.wifiOnly) {
+                if (!job.wifiOnly) return true
+                job.pauseRequested = false
+                job.status = "paused"
+                return false
+            }
+            Thread.sleep(3000)
+        }
+        return true
+    }
+
     private fun fail(job: DownloadJob, e: Exception) {
         job.status = if (job.cancelled) "cancelled" else "error"
         job.error = e.message ?: "Error desconocido"
@@ -209,14 +261,17 @@ class DownloadService : Service() {
 
     // ---------- Conexión ----------
 
-    private fun open(urlStr: String, referer: String? = null, from: Long = 0): HttpURLConnection {
+    private fun open(urlStr: String, referer: String? = null, from: Long = 0, job: DownloadJob? = null): HttpURLConnection {
         var url = urlStr
         repeat(12) {
             val c = URL(url).openConnection() as HttpURLConnection
             c.instanceFollowRedirects = false
             c.connectTimeout = 20000
             c.readTimeout = 60000
-            c.setRequestProperty("User-Agent", UA)
+            c.setRequestProperty("User-Agent", job?.userAgent?.takeIf { it.isNotBlank() } ?: UA)
+            job?.cookie?.takeIf { it.isNotBlank() }?.let { ck ->
+                if (url.contains("mediafire.com")) c.setRequestProperty("Cookie", ck)
+            }
             c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/octet-stream,*/*;q=0.8")
             c.setRequestProperty("Accept-Language", "es-MX,es;q=0.9,en;q=0.8")
             if (referer != null) c.setRequestProperty("Referer", referer)
@@ -378,7 +433,7 @@ class DownloadService : Service() {
         val part0 = if (job.partPath.isNotEmpty()) File(job.partPath) else null
         val resumeFrom = if (part0 != null && part0.exists()) part0.length() else 0L
 
-        val c = open(job.url, job.referer, resumeFrom)
+        val c = open(job.url, job.referer, resumeFrom, job)
         val code = c.responseCode
         if (code == 416 && part0 != null) {
             // El servidor dice que ya está todo.

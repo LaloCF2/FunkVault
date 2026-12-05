@@ -148,7 +148,7 @@
     display: grid;
     place-items: center;
     color: var(--c);
-    background: #1d1729;
+    background: var(--surface);
     border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
   }

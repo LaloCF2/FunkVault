@@ -4,7 +4,7 @@ name: Compilar APK
 # Para publicar a todos: Actions > Compilar APK > Run workflow > marca "Publicar en Releases".
 on:
   push:
-    branches: [main]
+    branches: [main, trabajo]
   workflow_dispatch:
     inputs:
       publicar:
@@ -109,7 +109,7 @@ jobs:
           for FEATS in "rar,png" "png" "rar" ""; do
             echo "Probando con: [${FEATS:-ninguna}]"
             if [ -n "$FEATS" ]; then ARGS="--features $FEATS"; else ARGS=""; fi
-            if npx tauri android build --apk --target aarch64 $ARGS; then
+            if npx tauri android build --apk --target aarch64 $ARGS 2>&1 | tee build.log; test ${PIPESTATUS[0]} -eq 0; then
               echo "FEATS_OK=${FEATS:-ninguna}" >> "$GITHUB_ENV"
               case ",$FEATS," in *,rar,*) echo "RAR_SUPPORT=si" >> "$GITHUB_ENV";; *) echo "RAR_SUPPORT=no" >> "$GITHUB_ENV";; esac
               if [ "$FEATS" != "rar,png" ]; then
@@ -117,6 +117,10 @@ jobs:
               fi
               exit 0
             fi
+            # Errores de Kotlin o del código propio: se marcan para verlos en el resumen
+            # y no se sigue probando (quitar funciones opcionales no los arregla).
+            grep -E "^e: |error\[E[0-9]+\]|^error: " build.log | grep -v "unrar\|libdeflate\|oxipng" | sort -u | head -25 | while read -r L; do echo "::error::$L"; done
+            if grep -qE "^e: file" build.log; then echo "::error::Error de Kotlin; no se reintenta."; exit 1; fi
           done
           echo "::error::No se pudo compilar el APK."
           exit 1

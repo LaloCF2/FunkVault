@@ -219,6 +219,37 @@
 
   const keyOpen = (fn) => (e) => (e.key === "Enter" || e.key === " ") && fn();
 
+  // Solo se animan las tarjetas nuevas (las de la página que acaba de llegar).
+  let animFrom = $state(0);
+  let lastLen = 0;
+  $effect(() => {
+    const n = items.length;
+    untrack(() => {
+      animFrom = n > lastLen ? lastLen : 0;
+      lastLen = n;
+    });
+  });
+
+  /** La imagen aparece suave cuando termina de cargar. */
+  function imgLoaded(e) {
+    e.currentTarget.classList.add("ok");
+  }
+
+  /** Carga más mods solo cuando llegas cerca del final (sin tocar "Cargar más"). */
+  function nearEnd(node, fn) {
+    let cb = fn;
+    const io = new IntersectionObserver((entries) => entries[0]?.isIntersecting && cb?.(), { rootMargin: "900px 0px" });
+    io.observe(node);
+    return {
+      update(f) {
+        cb = f;
+      },
+      destroy() {
+        io.disconnect();
+      },
+    };
+  }
+
   onMount(() => {
     // El catálogo guardado se muestra al instante y se actualiza por detrás.
     if (hub === "ports") loadPorts();
@@ -260,9 +291,9 @@
       <div class="grid">
         {#each favs.list as f, i (f.key)}
           {@const jb = jobFor(f.title)}
-          <div class="item" role="button" tabindex="0" style="--d:{(i % 10) * 45}ms" onclick={() => openFav(f)} onkeydown={keyOpen(() => openFav(f))}>
+          <div class="item" class:anim={i < 12} role="button" tabindex="0" style="--d:{(i % 10) * 45}ms" onclick={() => openFav(f)} onkeydown={keyOpen(() => openFav(f))}>
             <div class="thumb">
-              {#if f.img}<img src={f.img} alt="" loading="lazy" />{/if}
+              {#if f.img}<img src={f.img} alt="" loading="lazy" decoding="async" />{/if}
               <span class="likes">{f.source === "ports" ? "LaloCF Ports" : "GameBanana"}</span>
               <button class="heart on" onclick={(e) => { e.stopPropagation(); toggleFav(f); }} aria-label="Quitar de favoritos"><Icon name="heartFill" size={17} /></button>
               {#if jb}<span class="cardbar"><i style="width:{jb.total ? (jb.done / jb.total) * 100 : 8}%"></i></span>{/if}
@@ -312,9 +343,9 @@
         {@const st = engineStyle[m.engineKind] || engineStyle.other}
         {@const jb = jobFor(m.title)}
         {@const fav = isFav("ports", m.id)}
-        <div class="item" role="button" tabindex="0" class:feat={i === 0 && pKind === "mod" && !pQuery} class:logo={m.kind === "apk"} style="--d:{(i % 10) * 45}ms" onclick={() => openLayer({ layer: "ports", id: m.id })} onkeydown={keyOpen(() => openLayer({ layer: "ports", id: m.id }))}>
+        <div class="item" role="button" tabindex="0" class:feat={i === 0 && pKind === "mod" && !pQuery} class:logo={m.kind === "apk"} class:anim={i < 12} style="--d:{(i % 10) * 45}ms" onclick={() => openLayer({ layer: "ports", id: m.id })} onkeydown={keyOpen(() => openLayer({ layer: "ports", id: m.id }))}>
           <div class="thumb">
-            {#if m.img}<img src={m.img} alt="" loading="lazy" />{/if}
+            {#if m.img}<img src={m.img} alt="" loading={i < 6 ? "eager" : "lazy"} decoding="async" fetchpriority={i < 4 ? "high" : "auto"} onload={imgLoaded} />{/if}
             <span class="likes">
               {#if m.pinned}<Icon name="star" size={11} />{/if}
               {#if m.isNew}Nuevo{:else if m.downloadsCount}<Icon name="download" size={11} /> {formatCount(m.downloadsCount)}{:else if m.version}{m.version.slice(0, 18)}{/if}
@@ -386,9 +417,9 @@
     {#each items as m, i (m.id)}
       {@const jb = jobFor(m.name)}
       {@const fav = isFav("gb", m.id)}
-      <div class="item" role="button" tabindex="0" class:feat={i === 0 && !activeQuery} style="--d:{(i % 10) * 45}ms" onclick={() => openLayer({ layer: "gbmod", id: m.id })} onkeydown={keyOpen(() => openLayer({ layer: "gbmod", id: m.id }))}>
+      <div class="item" role="button" tabindex="0" class:feat={i === 0 && !activeQuery} class:anim={i >= animFrom} style="--d:{((i - animFrom) % 10) * 40}ms" onclick={() => openLayer({ layer: "gbmod", id: m.id })} onkeydown={keyOpen(() => openLayer({ layer: "gbmod", id: m.id }))}>
         <div class="thumb">
-          {#if m.image}<img src={i === 0 && !activeQuery ? m.big || m.image : m.image} alt="" loading="lazy" />{/if}
+          {#if m.image}<img src={i === 0 && !activeQuery ? m.big || m.image : m.image} alt="" loading={i < 6 ? "eager" : "lazy"} decoding="async" fetchpriority={i < 4 ? "high" : "auto"} onload={imgLoaded} />{/if}
           <span class="likes"><Icon name="heart" size={11} /> {formatCount(m.likes)}</span>
           <button class="heart" class:on={fav} onclick={(e) => heart(e, "gb", m)} aria-label={fav ? "Quitar de favoritos" : "Guardar en favoritos"}><Icon name={fav ? "heartFill" : "heart"} size={17} /></button>
           {#if jb}<span class="cardbar"><i style="width:{jb.total ? (jb.done / jb.total) * 100 : 8}%"></i></span>{/if}
@@ -416,6 +447,7 @@
   {:else if !loading && more}
     <button class="more" onclick={() => loadPage()}>Cargar más</button>
   {/if}
+  {#if more && items.length && !error}<div class="sentinel" use:nearEnd={() => !loading && visible && loadPage()}></div>{/if}
   {/if}
 </main>
 
@@ -568,17 +600,44 @@
     gap: 12px;
   }
 
+  @media (min-width: 760px) {
+    main {
+      max-width: 1100px;
+      padding-left: 28px;
+      padding-right: 28px;
+    }
+
+    .grid {
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 16px;
+    }
+
+    .item.feat {
+      grid-column: span 2;
+    }
+  }
+
   .item {
     display: flex;
     flex-direction: column;
     border-radius: 18px;
     overflow: hidden;
-    background: #110e1a;
+    background: var(--surface-2);
     border: 1px solid var(--line);
     text-align: left;
-    animation: rise 0.55s var(--ease) backwards;
+    /* Las tarjetas fuera de pantalla no se dibujan: el scroll va más ligero. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 210px;
+    contain: layout paint;
+  }
+
+  .item.anim {
+    animation: rise 0.45s var(--ease) backwards;
     animation-delay: var(--d);
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3);
+  }
+
+  .item.feat {
+    contain-intrinsic-size: auto 320px;
   }
 
   .item.feat {
@@ -600,6 +659,21 @@
     height: 100%;
     object-fit: cover;
     display: block;
+    opacity: 0;
+    transition: opacity 0.35s ease;
+  }
+
+  .thumb img:global(.ok) {
+    opacity: 1;
+  }
+
+  .thumb {
+    background: linear-gradient(110deg, rgba(255, 255, 255, 0.04) 30%, rgba(255, 255, 255, 0.09) 50%, rgba(255, 255, 255, 0.04) 70%);
+    background-size: 200% 100%;
+  }
+
+  .sentinel {
+    height: 1px;
   }
 
   .thumb::after {
@@ -618,10 +692,8 @@
     font-weight: 800;
     padding: 3px 8px;
     border-radius: 99px;
-    background: rgba(0, 0, 0, 0.55);
+    background: rgba(0, 0, 0, 0.62);
     color: #ffb3d9;
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
   }
 
   .meta {
@@ -805,9 +877,7 @@
     display: grid;
     place-items: center;
     color: #fff;
-    background: rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
+    background: rgba(0, 0, 0, 0.5);
   }
 
   .heart.on {

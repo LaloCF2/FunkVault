@@ -422,7 +422,7 @@
     position: fixed;
     inset: 0;
     z-index: 15;
-    background: #09070f;
+    background: var(--panel);
     display: flex;
     flex-direction: column;
     padding-top: var(--top);
@@ -527,7 +527,7 @@
     position: absolute;
     inset: 11px;
     border-radius: 50%;
-    background: #09070f;
+    background: var(--panel);
   }
 
   .ring span {

@@ -5,6 +5,7 @@ import { scan, toast, app, dirs, engineInfo } from "./store.svelte.js";
 import { refreshLibrary } from "./downloads.svelte.js";
 import { originFor } from "./origins.js";
 import { clearByOrigin } from "./modupdates.svelte.js";
+import * as saf from "./saf.js";
 
 /*
  stage:
@@ -143,11 +144,20 @@ export async function install(picks, engine, folder, replace = false, baseVersio
     job.total = 0;
     job.title = pick.name;
     try {
-      const dest = await api.install({
+      // FNF oficial (carpeta con candado): se extrae en una carpeta de trabajo y luego se copia adentro.
+      const viaSaf = saf.isSaf(engine.path);
+      const staging = viaSaf ? `${dirs().base}/.temp/instalar-${Date.now()}` : "";
+      if (viaSaf) {
+        const { mods } = await saf.listMods(engine.path, folder);
+        const clash = mods.find((m) => m.id.toLowerCase() === pick.name.trim().toLowerCase());
+        if (clash && !replace) throw new Error(`Ya existe un mod llamado «${clash.id}» en ${folder}/`);
+        if (clash) await saf.deleteMod(engine.path, folder, clash.id, clash.in_disabled);
+      }
+      let dest = await api.install({
         id: job.id,
         archivePath: job.archivePath,
         prefix: pick.prefix,
-        enginePath: engine.path,
+        enginePath: viaSaf ? staging : engine.path,
         folder,
         name: pick.name,
         replace,
@@ -163,6 +173,14 @@ export async function install(picks, engine, folder, replace = false, baseVersio
           ...(job.origin ? { origin: job.origin } : {}),
         },
       });
+      if (viaSaf) {
+        try {
+          await saf.copyIn(engine.path, dest, folder);
+        } finally {
+          api.deleteTemp(staging);
+        }
+        dest = `${engine.path}/${folder}/${dest.split("/").pop()}`;
+      }
       job.installed.push({ name: pick.name, dest });
     } catch (e) {
       const msg = errorText(e);

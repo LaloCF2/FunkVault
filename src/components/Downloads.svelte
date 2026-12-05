@@ -4,7 +4,7 @@
   import { flip } from "svelte/animate";
   import { api, errorText, formatBytes, timeAgo, isTauri } from "../lib/api.js";
   import { app, dirs, toast, saveSettings } from "../lib/store.svelte.js";
-  import { dl, refreshJobs, refreshLibrary, cancelJob, clearFinished, openFromLibrary, pauseJob, resumeJob } from "../lib/downloads.svelte.js";
+  import { dl, refreshJobs, refreshLibrary, cancelJob, clearFinished, openFromLibrary, pauseJob, resumeJob, downloadNow } from "../lib/downloads.svelte.js";
   import SwipeRow from "./SwipeRow.svelte";
   import Empty from "./Empty.svelte";
   import Loader from "./Loader.svelte";
@@ -27,7 +27,7 @@
   let notifOn = $state(true);
   let extracting = $state("");
 
-  let queue = $derived(dl.jobs.filter((j) => j.status === "queued" || j.status === "running" || j.status === "paused"));
+  let queue = $derived(dl.jobs.filter((j) => j.status === "queued" || j.status === "running" || j.status === "paused" || j.status === "waiting"));
   let finishedJobs = $derived(dl.jobs.filter((j) => j.status === "error" || j.status === "cancelled"));
 
   const kindIcon = { zip: "box", "7z": "archive", rar: "archive", apk: "android", folder: "folder", other: "file" };
@@ -169,12 +169,14 @@
                 <span class="job-ico">
                   {#if j.status === "running"}<DownloadAnim size={22} progress={j.total ? j.done / j.total : null} />
                   {:else if j.status === "paused"}<Icon name="pause" size={20} stroke={2.6} />
+                  {:else if j.status === "waiting"}<Icon name="globe" size={20} />
                   {:else}<Loader size={5} />{/if}
                 </span>
                 <div class="job-info">
                   <b>{j.title}</b>
                   <small>
-                    {#if j.status === "queued"}En cola…
+                    {#if j.status === "queued"}{j.wifiOnly ? "En cola · solo con Wi-Fi" : "En cola…"}
+                    {:else if j.status === "waiting"}Esperando Wi-Fi para no gastar tus datos
                     {:else if j.status === "paused"}En pausa · {formatBytes(j.done)}{j.total ? ` de ${formatBytes(j.total)} · ${pct(j)}%` : ""}
                     {:else if j.total}{formatBytes(j.done)} de {formatBytes(j.total)} · {pct(j)}%{#if j.speed} · {formatBytes(j.speed)}/s{/if}{#if eta(j)} · faltan {eta(j)}{/if}
                     {:else}{formatBytes(j.done)}{#if j.speed} · {formatBytes(j.speed)}/s{/if}{/if}
@@ -184,6 +186,8 @@
                   <button class="jbtn" onclick={() => { haptic(); pauseJob(j.id); }} aria-label="Pausar"><Icon name="pause" size={17} stroke={2.6} /></button>
                 {:else if j.status === "paused"}
                   <button class="jbtn play" onclick={() => { haptic(); resumeJob(j.id); }} aria-label="Reanudar"><Icon name="play" size={16} /></button>
+                {:else if j.status === "waiting" || (j.status === "queued" && j.wifiOnly)}
+                  <button class="jbtn now" onclick={() => { haptic(); downloadNow(j.id); }} aria-label="Bajar ya con datos">Bajar ya</button>
                 {/if}
                 <button class="cancel" onclick={() => cancelJob(j.id)} aria-label="Cancelar"><Icon name="close" size={16} /></button>
               </div>
@@ -333,6 +337,15 @@
   .jbtn.play {
     color: #0b0912;
     background: var(--ok);
+  }
+
+  .jbtn.now {
+    width: auto;
+    padding: 0 11px;
+    font-size: 0.72rem;
+    font-weight: 800;
+    color: #0b0912;
+    background: var(--accent-3);
   }
 
   .bar.paused i {
@@ -552,7 +565,7 @@
     gap: 12px;
     padding: 12px;
     border-radius: 16px;
-    background: #120f1b;
+    background: var(--surface-2);
     border: 1px solid var(--line);
     text-align: left;
     animation: rise 0.5s var(--ease) backwards;

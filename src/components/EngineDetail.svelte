@@ -3,7 +3,7 @@
   import { fly, fade, slide } from "svelte/transition";
   import { flip } from "svelte/animate";
   import { api, errorText, engineStyle, modKindLabel, formatBytes } from "../lib/api.js";
-  import { app, engineInfo, toast, scan, loadApps, suggestedApps, setEngineApp, setEngineFnf, dirs, motion } from "../lib/store.svelte.js";
+  import { app, engineInfo, toast, scan, loadApps, suggestedApps, setEngineApp, setEngineFnf, setEngineBase, dirs, motion } from "../lib/store.svelte.js";
   import { checkCompat, metaCompat, metaEngines, suggestedEngines, engineNames } from "../lib/compat.js";
   import { log } from "../lib/api.js";
   import { onBack } from "../lib/back.js";
@@ -13,6 +13,7 @@
   import { WEB } from "../lib/config.js";
   import Sheet from "./Sheet.svelte";
   import EnginePicker from "./EnginePicker.svelte";
+  import EngineLook from "./EngineLook.svelte";
   import Icon from "./Icon.svelte";
   import SwipeRow from "./SwipeRow.svelte";
   import Loader from "./Loader.svelte";
@@ -23,6 +24,7 @@
   import { creatorOn } from "../lib/creator.svelte.js";
   import { updateFor, openUpdate, modUpdates } from "../lib/modupdates.svelte.js";
   import { onProgress } from "../lib/api.js";
+  import * as safApi from "../lib/saf.js";
 
   let { engine, onClose } = $props();
 
@@ -229,7 +231,42 @@
   let candidates = $derived(app.appsLoaded ? suggestedApps(engine) : []);
   let canOrder = $derived(usesList && folder === "mods");
 
+  // ---------- FNF oficial (carpeta Android/data con candado) ----------
+  let needsAccess = $derived(Boolean(engine.locked && !engine.granted));
+  let granting = $state(false);
+  let accessHint = $state("");
+
+  async function grantAccess() {
+    granting = true;
+    accessHint = "";
+    haptic();
+    try {
+      const r = await safApi.request(engine.pkg);
+      if (r?.granted) {
+        haptic("confirm");
+        toast("¡Listo! Ya puedo ver los mods del juego");
+        await scan(true);
+        load();
+      } else if (r?.reason === "wrong") {
+        accessHint = `Elegiste otra carpeta. Debe ser «${engine.pkg}» (la que se abre sola): solo toca «Usar esta carpeta» y luego «Permitir».`;
+      } else if (r?.reason === "cancel") {
+        accessHint = engine.sdk >= 34
+          ? "Si tu Android no te deja tocar «Usar esta carpeta», es porque bloqueó Android/data. En ese caso usa «Agregar carpeta» con una copia de los mods, o un gestor como ZArchiver."
+          : "No se dio el acceso. Vuelve a intentarlo y toca «Usar esta carpeta» y luego «Permitir».";
+      }
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    granting = false;
+  }
+
   async function load() {
+    if (engine.locked && !engine.granted) {
+      loading = false;
+      mods = [];
+      hidden = [];
+      return;
+    }
     loading = true;
     try {
       const res = await api.listMods(engine.path, folder);
@@ -630,6 +667,7 @@
     dragStartY = dragPointerY = e.clientY;
     dragStartScroll = listEl?.scrollTop || 0;
     drag = { uid: mod.uid, from: i, to: i, dy: 0 };
+    document.body.classList.add("fv-dragging");
     haptic("heavy");
     cancelAnimationFrame(dragRaf);
     dragRaf = requestAnimationFrame(autoScroll);
@@ -668,6 +706,7 @@
   async function endDrag() {
     if (!drag) return;
     cancelAnimationFrame(dragRaf);
+    document.body.classList.remove("fv-dragging");
     const { from, to } = drag;
     drag = null;
     if (from === to) return;
@@ -793,15 +832,20 @@
     }
   }
 
+  let baseValue = $state("");
+  let lookOpen = $state(false);
+
   function openSettings() {
     fnfValue = info.fnfVersion;
+    baseValue = info.baseVersion;
     settingsOpen = true;
     loadApps();
   }
 
   function saveFnf() {
     setEngineFnf(engine, fnfValue.trim());
-    toast("Versión de FNF guardada");
+    setEngineBase(engine, baseValue.trim());
+    toast("Versiones guardadas");
   }
 
   function pick(pkg) {
@@ -901,8 +945,12 @@
     <div class="hero-text">
       <h2>{info.fullName}</h2>
       <div class="vers">
-        {#if info.baseVersion}<span class="pill strong">Base {info.baseVersion}</span>{/if}
-        {#if info.fnfVersion}<span class="pill">FNF {info.fnfVersion}</span>{/if}
+        {#if info.baseVersion}
+          <button class="pill strong" onclick={openSettings}>{info.style.name === "Otro" ? "Base" : info.style.name} {info.baseVersion}</button>
+        {:else}
+          <button class="pill ask" onclick={openSettings}><Icon name="edit" size={11} stroke={2.6} /> Poner versión</button>
+        {/if}
+        {#if info.fnfVersion}<button class="pill" onclick={openSettings}>FNF {info.fnfVersion}</button>{/if}
         {#if usesList && folder === "mods"}<span class="pill">modsList.txt</span>{/if}
       </div>
     </div>
@@ -950,7 +998,23 @@
   {/if}
 
   <div class="list" use:pullRefresh={{ onRefresh: async () => { await load(); scan(true); }, scroller: listEl }} bind:this={listEl}>
-    {#if loading}
+    {#if needsAccess}
+      <div class="access" in:fade={{ duration: motion(250) }}>
+        <span class="acc-ico"><Icon name="folder" size={30} /></span>
+        <h3>Dale acceso a la carpeta del juego</h3>
+        <p>Android guarda los mods del FNF oficial en <b>Android/data/{engine.pkg}/files/mods</b> y no deja que otras apps entren solas. Se da una sola vez, como en los gestores de archivos:</p>
+        <ol>
+          <li>Toca <b>Dar acceso</b>: se abre la carpeta del juego.</li>
+          <li>Abajo toca <b>Usar esta carpeta</b>.</li>
+          <li>Confirma con <b>Permitir</b>.</li>
+        </ol>
+        <button class="btn btn-main full" onclick={grantAccess} disabled={granting}>
+          {#if granting}<Loader size={6} color="#fff" />{:else}<Icon name="shield" size={18} /> Dar acceso{/if}
+        </button>
+        {#if accessHint}<p class="acc-hint" transition:slide={{ duration: motion(200) }}><Icon name="info" size={15} /> {accessHint}</p>{/if}
+        {#if info.app}<button class="btn ghost full" onclick={play}><Icon name="play" size={16} /> Abrir el juego (crea la carpeta si no existe)</button>{/if}
+      </div>
+    {:else if loading}
       {#each [0, 1, 2, 3] as i}
         <div class="skel row-skel" style="animation-delay:{i * 90}ms"></div>
       {/each}
@@ -1294,13 +1358,26 @@
     <span class="chev"><Icon name="chevron" size={18} /></span>
   </button>
 
+  <p class="label">Versión de {info.style.name === "Otro" ? "la base" : info.style.name}</p>
+  <input class="field" bind:value={baseValue} placeholder={engine.kind === "psych" ? "Ej. 1.0.4" : "Ej. 0.7.4"} />
+  {#if engine.kind === "psych"}
+    <div class="chips-select vers-pick">
+      {#each ["0.6.3", "0.7.3", "1.0", "1.0.4"] as v}<button class:on={baseValue === v} onclick={() => (baseValue = v)}>{v}</button>{/each}
+    </div>
+  {/if}
   <p class="label">Versión de FNF que usa</p>
-  <div class="row">
-    <input class="field" bind:value={fnfValue} placeholder="Ej. 0.2.8" />
-    <button class="btn btn-main small" onclick={saveFnf}>Guardar</button>
-  </div>
+  <input class="field" bind:value={fnfValue} placeholder="Ej. 0.2.8" />
+  <button class="btn btn-main full" onclick={saveFnf}>Guardar versiones</button>
+  {#if info.app?.version}<p class="sheet-sub">La app dice v{info.app.version}. Muchos ports de Psych traen ahí la versión de FNF, por eso puedes corregirla.</p>{/if}
+  <button class="linked look-btn" onclick={() => { settingsOpen = false; lookOpen = true; }}>
+    <div class="letter small" style="background:var(--c)"><Icon name="palette" size={18} /></div>
+    <div><b>Personalizar tarjeta</b><small>Color, fondo (degradado, cristal, neón…) y colores del juego</small></div>
+    <span class="chev"><Icon name="chevron" size={18} /></span>
+  </button>
   <p class="sheet-sub">Carpeta: {engine.path}</p>
 </Sheet>
+
+<EngineLook {engine} open={lookOpen} onClose={() => (lookOpen = false)} />
 
 <!-- Elegir app -->
 <Sheet open={pickerOpen} onClose={() => (pickerOpen = false)} title="¿Qué app usa esta carpeta?">
@@ -1425,7 +1502,7 @@
     position: fixed;
     inset: 0;
     z-index: 10;
-    background: #08070e;
+    background: var(--panel);
     display: flex;
     flex-direction: column;
     padding: var(--top) 16px 0;
@@ -1449,7 +1526,7 @@
     position: absolute;
     inset: 0 0 auto 0;
     height: 360px;
-    background: radial-gradient(90% 100% at 50% 0%, var(--g), transparent 70%), linear-gradient(180deg, transparent 50%, #08070e);
+    background: radial-gradient(90% 100% at 50% 0%, var(--g), transparent 70%), linear-gradient(180deg, transparent 50%, var(--panel));
     pointer-events: none;
   }
 
@@ -1530,6 +1607,83 @@
   .pill.strong {
     background: var(--c);
     color: #0b0912;
+  }
+
+  .look-btn {
+    margin-top: 14px;
+  }
+
+  .pill.ask {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--c);
+    background: color-mix(in srgb, var(--c) 14%, transparent);
+    border: 1px dashed color-mix(in srgb, var(--c) 60%, transparent);
+  }
+
+  .vers-pick {
+    margin: 8px 0 4px;
+  }
+
+  .access {
+    margin: 6px 2px 20px;
+    padding: 20px 18px;
+    border-radius: 22px;
+    background: linear-gradient(160deg, color-mix(in srgb, var(--c) 16%, transparent), rgba(255, 255, 255, 0.03));
+    border: 1px solid color-mix(in srgb, var(--c) 35%, transparent);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .access h3 {
+    margin: 4px 0 0;
+    font-size: 1.12rem;
+  }
+
+  .access p,
+  .access ol {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.86rem;
+    line-height: 1.5;
+  }
+
+  .access ol {
+    padding-left: 20px;
+  }
+
+  .access b {
+    color: var(--text);
+  }
+
+  .acc-ico {
+    width: 56px;
+    height: 56px;
+    border-radius: 18px;
+    display: grid;
+    place-items: center;
+    color: #0b0912;
+    background: var(--c);
+    box-shadow: 0 10px 30px var(--g);
+    animation: accFloat 3s ease-in-out infinite;
+  }
+
+  @keyframes accFloat {
+    50% {
+      transform: translateY(-4px) rotate(-3deg);
+    }
+  }
+
+  .acc-hint {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(250, 204, 21, 0.1);
+    color: #fde68a !important;
   }
 
   .stats {
@@ -1978,7 +2132,7 @@
     gap: 8px;
     padding: 9px 12px 9px 9px;
     border-radius: 18px;
-    background: #110e19;
+    background: var(--surface-2);
     border: 1px solid var(--line);
     transition: border-color 0.3s, background 0.3s;
     position: relative;
@@ -2549,5 +2703,12 @@
     display: inline-block;
     vertical-align: -1px;
     margin-right: 3px;
+  }
+
+  @media (min-width: 760px) {
+    .panel {
+      padding-left: max(24px, calc((100vw - 900px) / 2));
+      padding-right: max(24px, calc((100vw - 900px) / 2));
+    }
   }
 </style>

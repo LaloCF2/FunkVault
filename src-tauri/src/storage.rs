@@ -149,6 +149,23 @@ const NATIVE_ALLOWED: &[&str] = &[
     "shareFile",
     "armBack",
     "openUrl",
+    "downloadNow",
+    "netInfo",
+    "resolveWeb",
+    "pickArchive",
+    "safStatus",
+    "safRequest",
+    "safListMods",
+    "safList",
+    "safRead",
+    "safWrite",
+    "safMkdirs",
+    "safDelete",
+    "safRename",
+    "safMove",
+    "safCopyIn",
+    "safCopyOut",
+    "safUsage",
 ];
 
 /// Puente genérico hacia FunkVaultPlugin.kt (descargas, notificaciones, APK...).

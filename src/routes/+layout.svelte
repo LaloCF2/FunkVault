@@ -1,5 +1,19 @@
 <script>
+  import { onMount } from "svelte";
   let { children } = $props();
+
+  // Al deslizar se pausan las animaciones del fondo: el scroll se siente más fluido en gama baja.
+  onMount(() => {
+    let t = 0;
+    const root = document.documentElement;
+    const onScroll = () => {
+      if (!root.classList.contains("scrolling")) root.classList.add("scrolling");
+      clearTimeout(t);
+      t = setTimeout(() => root.classList.remove("scrolling"), 160);
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => window.removeEventListener("scroll", onScroll, { capture: true });
+  });
 
   // Flechas de FNF flotando en el fondo (izquierda, abajo, arriba, derecha).
   const arrows = [
@@ -36,6 +50,10 @@
     --card: rgba(255, 255, 255, 0.045);
     --card-strong: rgba(255, 255, 255, 0.085);
     --card-solid: #13101d;
+    --card-base: #120f1c;
+    --panel: #08070e;
+    --surface: #17131f;
+    --surface-2: #110e19;
     --line: rgba(255, 255, 255, 0.08);
     --text: #f6f3ff;
     --muted: #a49dbf;
@@ -209,7 +227,7 @@
     display: grid;
     place-items: center;
     color: var(--accent);
-    background: #1b1528;
+    background: var(--surface);
     border: 1px solid rgba(255, 255, 255, 0.12);
     box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
   }
@@ -324,7 +342,7 @@
     overflow: hidden;
     z-index: -1;
     pointer-events: none;
-    background: radial-gradient(120% 70% at 50% -10%, #1d1233 0%, var(--bg) 60%);
+    background: radial-gradient(120% 70% at 50% -10%, var(--bg-top, #1d1233) 0%, var(--bg) 60%);
   }
 
   .spot {
@@ -333,7 +351,7 @@
     height: 80vmax;
     border-radius: 50%;
     filter: blur(80px);
-    opacity: 0.22;
+    opacity: calc(0.22 * var(--spot-o, 1));
     will-change: transform;
   }
 
@@ -357,7 +375,7 @@
     left: 45vw;
     width: 50vmax;
     height: 50vmax;
-    opacity: 0.12;
+    opacity: calc(0.12 * var(--spot-o, 1));
     animation: sway 30s ease-in-out infinite alternate;
   }
 
@@ -415,6 +433,13 @@
     animation-iteration-count: 1 !important;
     animation-delay: 0ms !important;
     transition-duration: 0.001ms !important;
+  }
+
+  /* Mientras deslizas, el fondo se queda quieto (así el scroll va más fluido). */
+  :global(html.scrolling) .spot,
+  :global(html.scrolling) .arrow,
+  :global(html.scrolling .btn-main::after) {
+    animation-play-state: paused;
   }
 
   /* Ajuste "Fondo con flechas" apagado */

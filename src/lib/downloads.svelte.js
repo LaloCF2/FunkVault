@@ -12,13 +12,40 @@ export const dl = $state({
   library: [],
   libLoading: false,
   notifAsked: load("notifAsked", false),
+  // Pregunta "¿Bajar con datos?" que se muestra en pantalla: { title, size, resolve }
+  dataAsk: null,
 });
+
+// Si en esta sesión ya dijo "con datos" o "esperar Wi-Fi" con "no volver a preguntar".
+let dataChoice = null;
+
+/**
+ * Si estás con datos móviles, pregunta qué hacer. Con Wi-Fi no pregunta nada.
+ * Devuelve "now" | "wifi" | "cancel".
+ */
+async function askData(title, size) {
+  if (!isTauri || !app.settings.dataWarn) return "now";
+  const net = await api.native("netInfo").catch(() => null);
+  if (!net || !net.metered || net.wifi) return "now";
+  if (dataChoice) return dataChoice;
+  return new Promise((resolve) => {
+    dl.dataAsk = {
+      title,
+      size: size || 0,
+      resolve: (choice, remember) => {
+        dl.dataAsk = null;
+        if (remember && choice !== "cancel") dataChoice = choice;
+        resolve(choice);
+      },
+    };
+  });
+}
 
 let timer = null;
 const lastStatus = new Map();
 
 export function activeJobs() {
-  return dl.jobs.filter((j) => j.status === "queued" || j.status === "running");
+  return dl.jobs.filter((j) => j.status === "queued" || j.status === "running" || j.status === "waiting");
 }
 
 /** Progreso total de lo que se está bajando (0..1) o null si no se sabe. */
@@ -77,17 +104,33 @@ async function askNotifications() {
   await api.native("requestNotifications").catch(() => {});
 }
 
-/** Agrega una URL directa a la cola. */
-export async function enqueue(url, title, fileName = null, origin = null) {
+/**
+ * Agrega una URL directa a la cola.
+ * extra: { size, cookie, userAgent, referer } (lo que se sepa)
+ */
+export async function enqueue(url, title, fileName = null, origin = null, extra = {}) {
+  const choice = await askData(title, extra.size);
+  if (choice === "cancel") return null;
   await askNotifications();
   const id = "dl-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
   rememberJob(id, origin);
   try {
-    await api.native("enqueueDownload", { id, url, fileName, title, destDir: dirs().downloads });
+    await api.native("enqueueDownload", {
+      id,
+      url,
+      fileName,
+      title,
+      destDir: dirs().downloads,
+      cookie: extra.cookie || null,
+      userAgent: extra.userAgent || null,
+      referer: extra.referer || null,
+      wifiOnly: choice === "wifi",
+    });
     lastStatus.set(id, "queued");
-    log("info", `En cola: ${title} (${url})`);
+    log("info", `En cola: ${title} (${url})${choice === "wifi" ? " · esperando Wi-Fi" : ""}`);
     const n = activeJobs().length;
-    toast(n ? `Agregado a la cola: ${title}` : `Descargando: ${title}`);
+    if (choice === "wifi") toast(`Se baja cuando tengas Wi-Fi: ${title}`);
+    else toast(n ? `Agregado a la cola: ${title}` : `Descargando: ${title}`);
     refreshJobs();
     return id;
   } catch (e) {
@@ -97,7 +140,7 @@ export async function enqueue(url, title, fileName = null, origin = null) {
 }
 
 /** Convierte un enlace (GameBanana, MediaFire, Drive...) en descarga. */
-export async function downloadLink(text, title = "", origin = null) {
+export async function downloadLink(text, title = "", origin = null, extraSize = 0) {
   const url = extractUrl(text);
   if (!url) {
     toast("No encontré un enlace válido", "error");
@@ -130,12 +173,27 @@ export async function downloadLink(text, title = "", origin = null) {
       return true;
     }
     if (c.type === "mediafire") {
-      // El servicio de descargas abre la página, saca el enlace real (con cookies) y baja el archivo.
       if (c.folder) throw new Error("Es una carpeta de MediaFire; comparte el archivo directamente.");
-      return !!(await enqueue(c.url, title || mediafireName(c.url) || "MediaFire", mediafireName(c.url), origin));
+      const name = mediafireName(c.url);
+      // 1) Navegador invisible: abre la página como tú y toma el enlace del botón (con sus cookies).
+      // 2) Si falla, el servicio de descargas lo intenta solo leyendo la página.
+      toast("Abriendo MediaFire…");
+      const web = isTauri ? await api.native("resolveWeb", { url: c.url }).catch((e) => ({ error: errorText(e) })) : null;
+      if (web?.url) {
+        log("info", `MediaFire resuelto: ${web.url.slice(0, 80)}…`);
+        return !!(await enqueue(web.url, title || name || "MediaFire", name, origin, {
+          cookie: web.cookie,
+          userAgent: web.userAgent,
+          referer: web.referer || c.url,
+          size: extraSize,
+        }));
+      }
+      if (web?.error && /borrado|bloque/i.test(web.error)) throw new Error(web.error);
+      if (web?.error) log("info", `MediaFire (navegador): ${web.error}. Probando de otra forma…`);
+      return !!(await enqueue(c.url, title || name || "MediaFire", name, origin, { size: extraSize }));
     }
-    if (c.type === "drive") return !!(await enqueue(driveUrl(c.id), title || "Google Drive", null, origin));
-    return !!(await enqueue(c.url, title || safeName(url) || "Descarga", null, origin));
+    if (c.type === "drive") return !!(await enqueue(driveUrl(c.id), title || "Google Drive", null, origin, { size: extraSize }));
+    return !!(await enqueue(c.url, title || safeName(url) || "Descarga", null, origin, { size: extraSize }));
   } catch (e) {
     log("error", `Enlace (${url}): ${errorText(e)}`);
     toast(errorText(e), "error");
@@ -153,14 +211,14 @@ function safeName(url) {
 
 /** Archivo de la ficha de GameBanana (o enlace externo de la ficha). */
 export async function downloadFile(file, modName, origin = null) {
-  if (file.external) return downloadLink(file.url, modName, origin);
-  return !!(await enqueue(file.url, modName || file.name, file.name, origin));
+  if (file.external) return downloadLink(file.url, modName, origin, file.size || 0);
+  return !!(await enqueue(file.url, modName || file.name, file.name, origin, { size: file.size || 0 }));
 }
 
 /** La descarga activa (o en cola) que corresponde a un título, para mostrar su progreso. */
 export function jobFor(title) {
   if (!title) return null;
-  return dl.jobs.find((j) => (j.status === "running" || j.status === "queued" || j.status === "paused") && j.title === title) || null;
+  return dl.jobs.find((j) => (j.status === "running" || j.status === "queued" || j.status === "paused" || j.status === "waiting") && j.title === title) || null;
 }
 
 export async function cancelJob(id) {
@@ -177,6 +235,12 @@ export async function pauseJob(id) {
 export async function resumeJob(id) {
   await api.native("resumeDownload", { id }).catch(() => {});
   lastStatus.set(id, "queued");
+  refreshJobs();
+}
+
+/** Quita "esperar Wi-Fi" y baja ya con datos. */
+export async function downloadNow(id) {
+  await api.native("downloadNow", { id }).catch(() => {});
   refreshJobs();
 }
 

@@ -37,8 +37,9 @@ export function pullRefresh(node, opts) {
 
   function start(e) {
     if (busy || e.touches.length !== 1 || scrollTop() > 2) return;
-    // Que no se active dentro de algo que se desliza de lado o de una hoja.
-    if (e.target.closest?.(".no-ptr, .sheet, input, textarea")) return;
+    // Que no se active dentro de algo que se desliza de lado, de una hoja o al arrastrar con las rayitas.
+    if (e.target.closest?.(".no-ptr, .sheet, input, textarea, .grip-h, .dragging")) return;
+    if (document.body.classList.contains("fv-dragging")) return;
     startY = e.touches[0].clientY;
     startX = e.touches[0].clientX;
     pulling = true;
@@ -48,6 +49,12 @@ export function pullRefresh(node, opts) {
 
   function move(e) {
     if (!pulling) return;
+    if (document.body.classList.contains("fv-dragging")) {
+      pulling = false;
+      dist = 0;
+      render();
+      return;
+    }
     const dy = e.touches[0].clientY - startY;
     const dx = e.touches[0].clientX - startX;
     if (!active) {

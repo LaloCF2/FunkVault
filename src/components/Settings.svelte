@@ -4,7 +4,7 @@
   import Toggle from "./Toggle.svelte";
   import Icon from "./Icon.svelte";
   import { api, errorText, save } from "../lib/api.js";
-  import { app, setSetting, ACCENTS, toast, motion, SETTINGS_DEFAULTS, saveSettings } from "../lib/store.svelte.js";
+  import { app, setSetting, ACCENTS, THEMES, toast, motion, SETTINGS_DEFAULTS, saveSettings } from "../lib/store.svelte.js";
   import { updates } from "../lib/updates.svelte.js";
   import { checkUpdate } from "../lib/update.js";
   import { enqueue } from "../lib/downloads.svelte.js";
@@ -153,14 +153,25 @@
     <Toggle icon="puzzle" label="Bloquear motores no compatibles" hint="Si el porter marcó para qué motores es el mod, no deja activarlo ni moverlo a otro (siempre queda en el Registro)" checked={s.blockIncompatible} onChange={(v) => setSetting("blockIncompatible", v)} />
   </div>
 
-  <h3>Explorar</h3>
+  <h3>Explorar y descargas</h3>
   <div class="group">
+    <Toggle icon="globe" label="Avisar si bajo con datos móviles" hint="Con Wi-Fi no pregunta nada; con datos te deja bajar ya o esperar al Wi-Fi" checked={s.dataWarn} onChange={(v) => setSetting("dataWarn", v)} />
     <Toggle icon="globe" label="Catálogo de LaloCF Ports" hint="Bases, mods y scripts de la página de LaloCF" checked={s.showPorts} onChange={(v) => setSetting("showPorts", v)} />
     <Toggle icon="grid" label="GameBanana" hint="Mod Folders y todo FNF" checked={s.showGameBanana} onChange={(v) => setSetting("showGameBanana", v)} />
   </div>
 
   <h3>Apariencia</h3>
   <div class="group pad">
+    <p class="label"><Icon name="moon" size={16} /> Tema</p>
+    <div class="themes">
+      {#each Object.entries(THEMES) as [key, t]}
+        <button class="theme" class:on={s.theme === key} style="--tb:{t.bg}; --ts:{t.surface}; --tc:{t.cardSolid}" onclick={() => { haptic(); setSetting("theme", key); }}>
+          <span class="t-prev"><i></i><i></i><i></i></span>
+          <b>{t.label}</b>
+          <small>{t.hint}</small>
+        </button>
+      {/each}
+    </div>
     <p class="label"><Icon name="palette" size={16} /> Color de acento</p>
     <div class="swatches">
       {#each Object.entries(ACCENTS) as [key, c]}
@@ -168,6 +179,10 @@
           {#if s.accent === key}<Icon name="check" size={16} stroke={3} />{/if}
         </button>
       {/each}
+      <label class="swatch custom" class:on={s.accent === "propio"} style="--a:{s.accentCustom}; --b:{s.accentCustom}" aria-label="Color propio">
+        {#if s.accent === "propio"}<Icon name="check" size={16} stroke={3} />{:else}<Icon name="plus" size={16} stroke={3} />{/if}
+        <input type="color" value={s.accentCustom} oninput={(e) => { app.settings.accentCustom = e.currentTarget.value; setSetting("accent", "propio"); }} />
+      </label>
     </div>
   </div>
   <div class="group">
@@ -276,6 +291,87 @@
 {/if}
 
 <style>
+  .themes {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .theme {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 8px 8px 10px;
+    border-radius: 16px;
+    background: var(--card);
+    border: 1.5px solid transparent;
+    text-align: left;
+  }
+
+  .theme.on {
+    border-color: var(--accent);
+    box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+
+  .theme b {
+    font-size: 0.82rem;
+    margin-top: 4px;
+  }
+
+  .theme small {
+    font-size: 0.66rem;
+    color: var(--muted);
+    line-height: 1.2;
+  }
+
+  .t-prev {
+    width: 100%;
+    height: 42px;
+    border-radius: 10px;
+    background: var(--tb);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px;
+  }
+
+  .t-prev i {
+    display: block;
+    height: 7px;
+    border-radius: 4px;
+    background: var(--tc);
+  }
+
+  .t-prev i:first-child {
+    width: 60%;
+    background: var(--accent);
+  }
+
+  .t-prev i:last-child {
+    background: var(--ts);
+  }
+
+  .swatch.custom {
+    position: relative;
+    overflow: hidden;
+    background: conic-gradient(#ff5fb0, #facc15, #12fa05, #2ee6ff, #b388ff, #ff5fb0);
+  }
+
+  .swatch.custom.on {
+    background: var(--a);
+  }
+
+  .swatch.custom input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    width: 100%;
+    height: 100%;
+  }
+
   .key-back {
     position: fixed;
     inset: 0;
@@ -296,7 +392,7 @@
     gap: 6px;
     padding: 22px 18px 16px;
     border-radius: 24px;
-    background: #17111f;
+    background: var(--surface);
     border: 1px solid var(--line);
     box-shadow: 0 30px 60px rgba(0, 0, 0, 0.5);
     text-align: center;

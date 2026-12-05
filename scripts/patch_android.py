@@ -68,6 +68,7 @@ perms = [
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />',
     '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
     '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+    '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
 ]
 missing = [p for p in perms if p.split('"')[1] not in text]
 if missing:
@@ -178,6 +179,7 @@ extra = (
     "-keep class com.lalocf.funkvault.** { *; }\n"
     "-keep @app.tauri.annotation.TauriPlugin class * { *; }\n"
     "-keepclassmembers class * { @app.tauri.annotation.Command public *; }\n"
+    "-keepclassmembers class * { @app.tauri.annotation.ActivityCallback public *; }\n"
 )
 old = rules.read_text() if rules.exists() else ""
 if "FunkVault" not in old:

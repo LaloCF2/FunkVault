@@ -24,7 +24,14 @@
     { key: "care", title: "Tus mods, siempre a salvo", text: "Revisa y repara scripts y archivos dañados. Si borras algo sin querer, tócale «Deshacer» o sácalo de la Papelera." },
   ];
 
-  const news = ["Barra nueva con animación", "Papelera con «Deshacer»", "Pausar y reanudar descargas", "Desliza, jala para actualizar y elige varios", "Reparar scripts más preciso", "Favoritos y aviso de actualizaciones"];
+  const news = [
+    "Mods del FNF oficial (V-Slice) desde su carpeta",
+    "Instalar desde un archivo del celular",
+    "Aviso si bajas con datos (o espera al Wi-Fi)",
+    "Buscar qué mod hace que el juego se cierre",
+    "Temas, color propio y tarjetas de motor personalizables",
+    "MediaFire arreglado y Explorar más fluido",
+  ];
 
   $effect(() => onBack(() => (step > 0 ? go(step - 1) : true)));
 
@@ -84,14 +91,8 @@
         <div class="art">
           {#if s.key === "hello"}
             <div class="orbit">
-              {#each [0, 90, -90, 180] as r, k}
-                <svg class="o-arrow" viewBox="0 0 100 100" style="--r:{r}deg; --k:{k}; --c:{['#c24b99', '#00e5ff', '#12fa05', '#f9393f'][k]}">
-                  <path d="M50 8 L92 50 L66 50 L66 92 L34 92 L34 50 L8 50 Z" />
-                </svg>
-              {/each}
-              <div class="logo">
-                <svg viewBox="0 0 100 100" width="54" height="54"><path d="M50 8 L92 50 L66 50 L66 92 L34 92 L34 50 L8 50 Z" fill="#fff" /></svg>
-              </div>
+              <span class="halo"></span>
+              <img class="logo" src="/logo.png" alt="FunkVault" />
             </div>
           {:else if s.key === "engines"}
             <div class="mock">
@@ -153,7 +154,7 @@
     display: flex;
     flex-direction: column;
     padding: var(--top) 0 calc(var(--bottom) + 10px);
-    background: #08060f;
+    background: var(--panel);
     overflow: hidden;
   }
 
@@ -264,7 +265,7 @@
     place-items: center;
   }
 
-  /* 1: logo con flechas en órbita */
+  /* 1: logo de la app */
   .orbit {
     position: relative;
     width: 200px;
@@ -273,41 +274,35 @@
     place-items: center;
   }
 
+  .halo {
+    position: absolute;
+    width: 170px;
+    height: 170px;
+    border-radius: 50%;
+    background: radial-gradient(circle, color-mix(in srgb, var(--accent) 45%, transparent), transparent 70%);
+    filter: blur(10px);
+    animation: halo 3.2s ease-in-out infinite;
+  }
+
+  @keyframes halo {
+    50% {
+      transform: scale(1.15);
+      opacity: 0.7;
+    }
+  }
+
   .logo {
-    width: 104px;
-    height: 104px;
-    border-radius: 32px;
-    display: grid;
-    place-items: center;
-    background: linear-gradient(135deg, var(--accent), var(--accent-2));
-    box-shadow: 0 20px 60px color-mix(in srgb, var(--accent-2) 50%, transparent);
-    animation: breathe 2.6s ease-in-out infinite;
+    position: relative;
+    width: 132px;
+    height: 132px;
+    border-radius: 34px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    animation: breathe 3.2s ease-in-out infinite;
   }
 
   @keyframes breathe {
     50% {
-      transform: scale(1.07) rotate(-4deg);
-    }
-  }
-
-  .o-arrow {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 30px;
-    margin: -15px;
-    fill: var(--c);
-    filter: drop-shadow(0 0 10px var(--c));
-    animation: spin-orbit 9s linear infinite;
-    animation-delay: calc(var(--k) * -2.25s);
-  }
-
-  @keyframes spin-orbit {
-    from {
-      transform: rotate(0deg) translateX(94px) rotate(0deg) rotate(var(--r));
-    }
-    to {
-      transform: rotate(360deg) translateX(94px) rotate(-360deg) rotate(var(--r));
+      transform: translateY(-6px) scale(1.03);
     }
   }
 
