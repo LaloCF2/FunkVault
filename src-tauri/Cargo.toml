@@ -19,6 +19,8 @@ rar = ["dep:unrar"]
 # Comprimir PNG sin perder calidad (Modo creador). Usa libdeflate en C; si no compila,
 # el workflow compila sin él y la opción sale como "no disponible".
 png = ["dep:oxipng"]
+# Comprimir audio .ogg (Modo creador). Usa libvorbis en C; si no compila, se quita.
+ogg = ["dep:vorbis_rs"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -37,6 +39,8 @@ sevenz-rust = "0.6"
 full_moon = { version = "2", default-features = false, features = ["luajit"] }
 # PNG (opcional, ver [features]).
 oxipng = { version = "9", default-features = false, optional = true }
+# Ogg Vorbis (opcional, ver [features]).
+vorbis_rs = { version = "0.5", optional = true, default-features = false }
 # .rar (opcional, ver [features]).
 unrar = { version = "0.5", optional = true }
 

@@ -224,12 +224,10 @@ pub async fn trash_mod(
     .map_err(|e| format!("Error interno: {e}"))?
 }
 
-/// Manda un archivo de FunkVault/Descargas (o Exportados) a la papelera.
-#[tauri::command]
-pub async fn trash_file(path: String, trash_dir: String) -> Result<TrashEntry, String> {
-    library::check_inside(&path)?;
-    let trash = check_trash(&trash_dir)?;
-    tauri::async_runtime::spawn_blocking(move || {
+/// Manda cualquier archivo o carpeta a la papelera (lo usa también el explorador).
+pub fn trash_path_impl(path: &str, trash: &Path) -> Result<TrashEntry, String> {
+    {
+        let path = path.to_string();
         let src = PathBuf::from(&path);
         if !src.exists() {
             return Err("El archivo ya no existe".to_string());
@@ -255,9 +253,21 @@ pub async fn trash_file(path: String, trash_dir: String) -> Result<TrashEntry, S
         }
         logs::info(&format!("A la papelera: {path}"));
         Ok(entry)
-    })
-    .await
-    .map_err(|e| format!("Error interno: {e}"))?
+    }
+}
+
+/// Manda un archivo de FunkVault/Descargas (o Exportados) a la papelera.
+#[tauri::command]
+pub async fn trash_file(path: String, trash_dir: String) -> Result<TrashEntry, String> {
+    library::check_inside(&path)?;
+    let trash = check_trash(&trash_dir)?;
+    tauri::async_runtime::spawn_blocking(move || trash_path_impl(&path, &trash))
+        .await
+        .map_err(|e| format!("Error interno: {e}"))?
+}
+
+pub(crate) fn trash_dir_checked(dir: &str) -> Result<PathBuf, String> {
+    check_trash(dir)
 }
 
 #[tauri::command]

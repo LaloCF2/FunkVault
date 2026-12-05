@@ -249,6 +249,27 @@ export async function clearFinished() {
   refreshJobs();
 }
 
+// Archivo elegido del celular (copia temporal): se abre el flujo de instalación.
+let tempOpener = (path, name) => {};
+export function setTempOpener(fn) {
+  tempOpener = fn;
+}
+
+/** "Instalar desde archivo": abre el selector del sistema (.zip, .7z, .rar o .apk). */
+export async function installFromDevice() {
+  if (!isTauri) {
+    toast("Solo funciona en el celular");
+    return;
+  }
+  const r = await api.native("pickArchive").catch((e) => {
+    toast(errorText(e), "error");
+    return null;
+  });
+  if (!r || r.cancelled || !r.path) return;
+  log("info", `Archivo elegido: ${r.name}`);
+  tempOpener(r.path, r.name);
+}
+
 // Se asigna desde la página (abre el flujo de instalación).
 let opener = (path, name) => {};
 export function setOpener(fn) {

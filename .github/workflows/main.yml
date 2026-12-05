@@ -4,7 +4,7 @@ name: Compilar APK
 # Para publicar a todos: Actions > Compilar APK > Run workflow > marca "Publicar en Releases".
 on:
   push:
-    branches: [main, trabajo]
+    branches: [main]
   workflow_dispatch:
     inputs:
       publicar:
@@ -84,6 +84,17 @@ jobs:
       - name: Instalar dependencias
         run: npm install --no-audit --no-fund
 
+      # Spritesheet Generator de LaloCF dentro de la app (siempre la versión más nueva de la página).
+      - name: Agregar Spritesheet Generator
+        run: |
+          rm -rf static/sprites
+          if git clone --depth 1 https://github.com/LaloCF2/spritesheet-generator-fnf static/sprites; then
+            rm -rf static/sprites/.git static/sprites/*.ps1
+            echo "Spritesheet Generator agregado ($(du -sh static/sprites | cut -f1))."
+          else
+            echo "::warning::No se pudo bajar Spritesheet Generator; la app abrirá la página en línea."
+          fi
+
       # Clave del Modo creador: se guarda en el secreto CREATOR_KEY.
       # A la app solo llega una huella (no la clave), así nadie la puede leer del código.
       - name: Preparar clave del Modo creador
@@ -103,16 +114,17 @@ jobs:
           npx tauri android init --ci
           python3 scripts/patch_android.py
 
-      # Primero con todo (.rar y compresor de PNG); si algo de C no compila, se quita y se intenta de nuevo.
+      # Primero con los compresores de PNG y de audio; si algo de C no compila, se quita y se intenta de nuevo.
+      # (.rar se quitó de la lista: su librería en C++ no compila con el NDK actual.)
       - name: Compilar APK (arm64)
         run: |
-          for FEATS in "rar,png" "png" "rar" ""; do
+          for FEATS in "png,ogg" "png" "ogg" ""; do
             echo "Probando con: [${FEATS:-ninguna}]"
             if [ -n "$FEATS" ]; then ARGS="--features $FEATS"; else ARGS=""; fi
             if npx tauri android build --apk --target aarch64 $ARGS 2>&1 | tee build.log; test ${PIPESTATUS[0]} -eq 0; then
               echo "FEATS_OK=${FEATS:-ninguna}" >> "$GITHUB_ENV"
               case ",$FEATS," in *,rar,*) echo "RAR_SUPPORT=si" >> "$GITHUB_ENV";; *) echo "RAR_SUPPORT=no" >> "$GITHUB_ENV";; esac
-              if [ "$FEATS" != "rar,png" ]; then
+              if [ "$FEATS" != "png,ogg" ]; then
                 echo "::warning::Se compiló sin algunas funciones opcionales (quedó: ${FEATS:-ninguna})."
               fi
               exit 0

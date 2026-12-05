@@ -25,6 +25,11 @@
   import { updateFor, openUpdate, modUpdates } from "../lib/modupdates.svelte.js";
   import { onProgress } from "../lib/api.js";
   import * as safApi from "../lib/saf.js";
+  import CrashHunt from "./CrashHunt.svelte";
+  import PorterTools from "./PorterTools.svelte";
+  import FileExplorer from "./FileExplorer.svelte";
+  import SpriteTool from "./SpriteTool.svelte";
+  import { getSolo, startSolo, endSolo, getHunt } from "../lib/crash.js";
 
   let { engine, onClose } = $props();
 
@@ -230,6 +235,56 @@
   let activeCount = $derived(mods.filter((m) => m.enabled).length);
   let candidates = $derived(app.appsLoaded ? suggestedApps(engine) : []);
   let canOrder = $derived(usesList && folder === "mods");
+
+  // ---------- El juego se cierra / probar un mod solo ----------
+  let crashOpen = $state(false);
+  let hunting = $state(Boolean(getHunt(untrack(() => engine.path))));
+  let solo = $state(getSolo());
+  let soloHere = $derived(solo && solo.engine === engine.path ? solo : null);
+
+  async function testSolo(mod) {
+    actionMod = null;
+    const enabled = mods.filter((m) => m.enabled).map((m) => m.id);
+    try {
+      await startSolo(engine.path, folder, enabled, mod);
+      solo = getSolo();
+      await load();
+      scan(true);
+      haptic("confirm");
+      toast(`Solo «${mod.title}» está prendido. Cuando termines, toca «Regresar como estaba».`);
+      if (info.app) setTimeout(() => api.launchApp(info.app.package).catch(() => {}), 500);
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  }
+
+  async function stopSolo() {
+    try {
+      const s = await endSolo();
+      solo = null;
+      await load();
+      scan(true);
+      if (s) toast(`Tus ${s.original.length} mods quedaron como estaban`);
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  }
+
+  // ---------- Modo creador: herramientas y archivos ----------
+  let toolsMod = $state(null);
+  let explorerAt = $state(null);
+  let spriteOpen = $state(null); // { tool }
+
+  function openTools(mod) {
+    actionMod = null;
+    toolsMod = mod;
+  }
+
+  function exploreMod(mod) {
+    actionMod = null;
+    toolsMod = null;
+    explorerAt = { path: modPath(mod), root: { path: modPath(mod), label: mod.title } };
+  }
 
   // ---------- FNF oficial (carpeta Android/data con candado) ----------
   let needsAccess = $derived(Boolean(engine.locked && !engine.granted));
@@ -928,6 +983,9 @@
       <Icon name="back" size={24} stroke={2.2} />
     </button>
     <span class="grow"></span>
+    <button class="round" class:hunting onclick={() => (crashOpen = true)} aria-label="El juego se cierra">
+      <Icon name="alert" size={21} />
+    </button>
     <button class="round" onclick={openProfiles} aria-label="Perfiles de mods">
       <Icon name="layers" size={21} />
     </button>
@@ -967,6 +1025,20 @@
       </button>
     {/if}
   </div>
+
+  {#if soloHere}
+    <div class="solo" in:fly={{ y: -8, duration: motion(250) }}>
+      <Icon name="play" size={17} />
+      <span>Probando <b>{soloHere.title}</b> solo</span>
+      <button onclick={stopSolo}>Regresar como estaba</button>
+    </div>
+  {:else if hunting}
+    <button class="solo hunt" onclick={() => (crashOpen = true)}>
+      <Icon name="search" size={17} />
+      <span>Buscando al mod que cierra el juego…</span>
+      <b>Seguir</b>
+    </button>
+  {/if}
 
   {#if engine.folders.length > 1}
     <div class="tabs">
@@ -1141,8 +1213,13 @@
         <button class="accent-text" onclick={() => { actionMod = null; openUpdate(u); }}><i><Icon name="sparkle" size={18} /></i>Bajar la versión nueva</button>
       {/if}
       <button onclick={() => openRepair(actionMod)}><i><Icon name="shield" size={18} /></i>Revisar y reparar archivos</button>
+      {#if mods.filter((m) => m.enabled).length > 1 || !actionMod.enabled}
+        <button onclick={() => testSolo(actionMod)}><i><Icon name="play" size={18} /></i>Probar solo este mod (apaga los demás un rato)</button>
+      {/if}
       {#if creatorOn()}
         <p class="menu-label"><Icon name="wand" size={13} /> Modo creador</p>
+        <button class="accent-text" onclick={() => openTools(actionMod)}><i><Icon name="sliders" size={18} /></i>Herramientas de porter</button>
+        {#if !engine.locked}<button onclick={() => exploreMod(actionMod)}><i><Icon name="folderOpen" size={18} /></i>Ver y editar sus archivos</button>{/if}
         <button onclick={() => openAudit(actionMod)}><i><Icon name="wand" size={18} /></i>Revisar optimización</button>
         <button onclick={() => openPack(actionMod)}><i><Icon name="edit" size={18} /></i>Editar pack.json</button>
         <div class="row2">
@@ -1497,6 +1574,29 @@
   {/if}
 </Sheet>
 
+{#if crashOpen}
+  <CrashHunt {engine} {folder} onClose={() => { crashOpen = false; hunting = Boolean(getHunt(engine.path)); load(); scan(true); }} onChanged={() => { hunting = Boolean(getHunt(engine.path)); load(); }} />
+{/if}
+
+{#if toolsMod}
+  <PorterTools
+    mod={toolsMod}
+    modPath={modPath(toolsMod)}
+    {engine}
+    onClose={() => (toolsMod = null)}
+    onExplore={() => exploreMod(toolsMod)}
+    onSprites={(tool) => (spriteOpen = { tool: typeof tool === "string" ? tool : "" })}
+  />
+{/if}
+
+{#if explorerAt}
+  <FileExplorer start={explorerAt} onClose={() => { explorerAt = null; load(); }} />
+{/if}
+
+{#if spriteOpen}
+  <SpriteTool tool={spriteOpen.tool} origin={toolsMod ? modPath(toolsMod) : ""} onClose={() => (spriteOpen = null)} />
+{/if}
+
 <style>
   .panel {
     position: fixed;
@@ -1607,6 +1707,61 @@
   .pill.strong {
     background: var(--c);
     color: #0b0912;
+  }
+
+  .round.hunting {
+    color: var(--accent-2);
+    border-color: var(--accent-2);
+    animation: huntPulse 1.8s ease-in-out infinite;
+  }
+
+  @keyframes huntPulse {
+    50% {
+      box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent-2) 20%, transparent);
+    }
+  }
+
+  .solo {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    margin-bottom: 10px;
+    padding: 10px 10px 10px 14px;
+    border-radius: 16px;
+    text-align: left;
+    color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
+    font-size: 0.84rem;
+  }
+
+  .solo span {
+    flex: 1;
+    min-width: 0;
+    color: var(--text);
+  }
+
+  .solo button,
+  .solo > b {
+    padding: 8px 11px;
+    border-radius: 11px;
+    font-weight: 800;
+    font-size: 0.76rem;
+    color: #0b0912;
+    background: var(--ok);
+    white-space: nowrap;
+  }
+
+  .solo.hunt {
+    color: var(--accent-2);
+    background: color-mix(in srgb, var(--accent-2) 12%, transparent);
+    border-color: color-mix(in srgb, var(--accent-2) 35%, transparent);
+  }
+
+  .solo.hunt > b {
+    background: var(--accent-2);
   }
 
   .look-btn {

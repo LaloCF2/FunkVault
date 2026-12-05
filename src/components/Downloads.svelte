@@ -4,7 +4,7 @@
   import { flip } from "svelte/animate";
   import { api, errorText, formatBytes, timeAgo, isTauri } from "../lib/api.js";
   import { app, dirs, toast, saveSettings } from "../lib/store.svelte.js";
-  import { dl, refreshJobs, refreshLibrary, cancelJob, clearFinished, openFromLibrary, pauseJob, resumeJob, downloadNow } from "../lib/downloads.svelte.js";
+  import { dl, refreshJobs, refreshLibrary, cancelJob, clearFinished, openFromLibrary, pauseJob, resumeJob, downloadNow, installFromDevice } from "../lib/downloads.svelte.js";
   import SwipeRow from "./SwipeRow.svelte";
   import Empty from "./Empty.svelte";
   import Loader from "./Loader.svelte";
@@ -151,6 +151,12 @@
     <h1>Descargas</h1>
     <p>Se descargan de una en una, en segundo plano. Los archivos quedan guardados en <b>FunkVault/Descargas</b>.</p>
   </header>
+
+  <button class="from-device rise" style="--d:40ms" onclick={installFromDevice}>
+    <span class="fd-ico"><Icon name="folderOpen" size={22} /></span>
+    <span class="fd-txt"><b>Instalar desde archivo</b><small>Elige un .zip, .7z o .apk de tu celular: detecto si es de Psych, V-Slice u otra base</small></span>
+    <Icon name="chevron" size={18} />
+  </button>
 
   {#if !notifOn}
     <button class="notif rise" onclick={enableNotif}>
@@ -382,6 +388,44 @@
     padding: var(--top) 16px calc(var(--bottom) + 100px);
     max-width: 680px;
     margin: 0 auto;
+  }
+
+  .from-device {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding: 14px;
+    border-radius: 20px;
+    text-align: left;
+    background: linear-gradient(120deg, color-mix(in srgb, var(--warn) 16%, transparent), var(--card));
+    border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  }
+
+  .fd-ico {
+    width: 46px;
+    height: 46px;
+    flex: none;
+    border-radius: 15px;
+    display: grid;
+    place-items: center;
+    color: #0b0912;
+    background: var(--warn);
+  }
+
+  .fd-txt {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .fd-txt small {
+    color: var(--muted);
+    font-size: 0.76rem;
+    line-height: 1.35;
   }
 
   header {
@@ -646,11 +690,6 @@
     font-size: 0.86rem;
   }
 
-  .setting input {
-    width: 20px;
-    height: 20px;
-    accent-color: var(--accent);
-  }
 
   .sub {
     color: var(--muted);

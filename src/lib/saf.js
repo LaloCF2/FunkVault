@@ -201,7 +201,9 @@ export async function withLocalCopy(path, fn, { syncBack = false } = {}) {
   const p = safPath(path);
   if (!p) return fn(path);
   if (!tempDir) throw new Error("Sin carpeta temporal");
-  const dir = `${tempDir}/${Date.now()}`;
+  // Dentro de una carpeta "mods" para que las herramientas lo acepten como mod.
+  const work = `${tempDir}/${Date.now()}`;
+  const dir = `${work}/mods`;
   const local = await copyOut(path, dir);
   try {
     const result = await fn(local);
@@ -211,7 +213,7 @@ export async function withLocalCopy(path, fn, { syncBack = false } = {}) {
     }
     return result;
   } finally {
-    invoke("delete_temp", { path: dir }).catch(() => {});
+    invoke("delete_temp", { path: work }).catch(() => {});
   }
 }
 

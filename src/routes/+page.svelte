@@ -37,7 +37,11 @@
   import { api, errorText, log, errorBus, load, save } from "../lib/api.js";
   import { app, scan, setExtraPaths, loadApps, toast, applyLook, motion } from "../lib/store.svelte.js";
   import { job, importLocal, markCopying } from "../lib/importer.svelte.js";
-  import { dl, refreshJobs, refreshLibrary, downloadLink, setOpener, activeJobs, totalProgress } from "../lib/downloads.svelte.js";
+  import { dl, refreshJobs, refreshLibrary, downloadLink, setOpener, setTempOpener, installFromDevice, activeJobs, totalProgress } from "../lib/downloads.svelte.js";
+  import { creatorOn } from "../lib/creator.svelte.js";
+  import { getSolo, endSolo } from "../lib/crash.js";
+  import FileExplorer from "../components/FileExplorer.svelte";
+  import SpriteTool from "../components/SpriteTool.svelte";
   import { openLayer, closeLayer } from "../lib/nav.js";
   import { setBackFallback } from "../lib/back.js";
   import { shareId } from "../lib/lalocf.js";
@@ -72,6 +76,21 @@
   let updatesOpen = $state(false);
   // Personalizar tarjeta (mantener presionado un motor)
   let lookEngine = $state(null);
+  // Modo creador: explorador y Spritesheet Generator
+  let explorerOpen = $state(false);
+  let spritesOpen = $state(false);
+  // "Probar solo este mod" pendiente
+  let solo = $state(getSolo());
+  async function finishSolo() {
+    try {
+      const s = await endSolo();
+      solo = null;
+      scan(true);
+      if (s) toast(`Listo: tus mods de ${s.engine.split("/").pop()} quedaron como estaban`);
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  }
 
   async function pasteLink() {
     try {
@@ -95,6 +114,7 @@
 
   const fabActions = [
     { label: "Pegar enlace", icon: "link", color: "var(--accent-3)", run: () => { linkOpen = true; linkText = ""; pasteLink(); } },
+    { label: "Instalar desde archivo", icon: "folderOpen", color: "var(--warn)", run: () => installFromDevice() },
     { label: "Explorar mods", icon: "search", color: "var(--accent)", run: () => setTab("explore") },
     { label: "Buscar motores", icon: "refresh", color: "var(--ok)", run: () => scan(false) },
     { label: "Papelera", icon: "trash", color: "var(--accent-2)", run: () => openLayer({ layer: "trash" }) },
@@ -292,6 +312,7 @@
   onMount(() => {
     applyLook();
     setOpener((path, name) => openFile(path, name, false, "Descargas"));
+    setTempOpener((path, name) => openFile(path, name, true, "Archivo del móvil"));
     // Atrás sin nada abierto: primero vuelve a Motores; desde Motores, la app se va al fondo.
     setBackFallback(() => {
       if (view === "ready" && tab !== "engines") {
@@ -313,6 +334,7 @@
       pollPending();
       refreshJobs();
       scan(true);
+      solo = getSolo();
       // Si instalaste un juego, aparece su ícono sin reiniciar.
       if (Date.now() - lastAppsLoad > 20000) {
         lastAppsLoad = Date.now();
@@ -392,7 +414,25 @@
           <span class="q-ico"><Icon name="trash" size={20} /></span>
           <span><b>Papelera</b><small>Lo que borraste</small></span>
         </button>
+        {#if creatorOn()}
+          <button style="--c:var(--warn)" onclick={() => (explorerOpen = true)}>
+            <span class="q-ico"><Icon name="folderOpen" size={20} /></span>
+            <span><b>Explorador</b><small>Archivos de tus bases</small></span>
+          </button>
+          <button style="--c:var(--accent-3)" onclick={() => (spritesOpen = true)}>
+            <span class="q-ico"><Icon name="wand" size={20} /></span>
+            <span><b>Spritesheets</b><small>Tu página, aquí</small></span>
+          </button>
+        {/if}
       </section>
+
+      {#if solo}
+        <div class="solo-home rise">
+          <Icon name="play" size={18} />
+          <span>Probando <b>{solo.title}</b> solo. ¿Ya terminaste?</span>
+          <button onclick={finishSolo}>Regresar mis mods</button>
+        </div>
+      {/if}
 
       {#if updatesCount()}
         <button class="updates rise" onclick={() => (updatesOpen = true)}>
@@ -528,6 +568,14 @@
 
 {#if layer?.layer === "trash"}
   <Trash onClose={closeLayer} />
+{/if}
+
+{#if explorerOpen}
+  <FileExplorer onClose={() => (explorerOpen = false)} />
+{/if}
+
+{#if spritesOpen}
+  <SpriteTool onClose={() => (spritesOpen = false)} />
 {/if}
 
 <Sheet open={linkOpen} onClose={() => (linkOpen = false)} title="Pegar enlace" subtitle="GameBanana, MediaFire, Google Drive, Dropbox, GitHub o directo">
@@ -916,9 +964,37 @@
 
   .quick {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
     gap: 10px;
     margin-top: 12px;
+  }
+
+  .solo-home {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 11px 11px 11px 14px;
+    border-radius: 18px;
+    color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 11%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
+    font-size: 0.84rem;
+  }
+
+  .solo-home span {
+    flex: 1;
+    color: var(--text);
+  }
+
+  .solo-home button {
+    padding: 9px 12px;
+    border-radius: 12px;
+    font-weight: 800;
+    font-size: 0.78rem;
+    color: #0b0912;
+    background: var(--ok);
+    white-space: nowrap;
   }
 
   .quick button {

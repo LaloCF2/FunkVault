@@ -5,6 +5,8 @@ mod analysis;
 mod archive;
 mod creator;
 mod engines;
+mod files;
+mod porter;
 mod library;
 mod logs;
 mod modslist;
@@ -97,6 +99,27 @@ pub fn run() {
             pcport::read_entry_b64,
             pcport::write_pack_png,
             repair::check_mod,
+            files::fs_list,
+            files::fs_read_text,
+            files::fs_write_text,
+            files::fs_read_b64,
+            files::fs_write_b64,
+            files::fs_mkdir,
+            files::fs_rename,
+            files::fs_transfer,
+            files::fs_trash,
+            files::fs_case,
+            files::fs_search,
+            files::fs_size,
+            files::fs_apply_zip,
+            porter::case_check,
+            porter::pc_check,
+            porter::find_orphans,
+            porter::move_orphans,
+            porter::ogg_available,
+            porter::optimize_oggs,
+            porter::crash_logs,
+            porter::paths_exist,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar FunkVault");

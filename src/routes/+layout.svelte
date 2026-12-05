@@ -107,6 +107,7 @@
   }
 
   :global(input),
+  :global(textarea),
   :global(select) {
     font: inherit;
     user-select: text;

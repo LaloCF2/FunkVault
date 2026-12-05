@@ -34,7 +34,7 @@ const demo = {
   },
 };
 
-async function demoCall(cmd) {
+async function demoCall(cmd, args = {}) {
   await new Promise((r) => setTimeout(r, 250));
   if (cmd === "storage_status") return demo.status;
   if (cmd === "scan_engines") return demo.engines;
@@ -51,6 +51,26 @@ async function demoCall(cmd) {
   if (cmd === "fv_read_text") return "";
   if (cmd === "audit_mod") return { size: 182e6, files: 1240, images: 400, images_size: 120e6, audio: 30, audio_size: 50e6, videos: 1, videos_size: 12e6, shaders: 3, scripts: 12, songs: 6, weeks: 2, issues: [{ level: "warn", path: "images/bg/stage.png", text: "5000×3000: más de 4096 px, puede fallar en gama baja", size: 9e6 }] };
   if (cmd === "app_version") return "0.7.0";
+  if (cmd === "fs_list") return [
+    { name: "images", path: "/demo/images", dir: true, size: 0, modified: Date.now(), ext: "", count: 12 },
+    { name: "scripts", path: "/demo/scripts", dir: true, size: 0, modified: Date.now(), ext: "", count: 3 },
+    { name: "BOYFRIEND.png", path: "/demo/BOYFRIEND.png", dir: false, size: 2400000, modified: Date.now(), ext: "png", count: null },
+    { name: "BOYFRIEND.xml", path: "/demo/BOYFRIEND.xml", dir: false, size: 84000, modified: Date.now(), ext: "xml", count: null },
+    { name: "script.lua", path: "/demo/script.lua", dir: false, size: 1200, modified: Date.now(), ext: "lua", count: null },
+  ];
+  if (cmd === "fs_read_b64") {
+    if (/\.xml$/i.test(args.path || "")) return btoa('<?xml version="1.0"?><TextureAtlas imagePath="BOYFRIEND.png"><SubTexture name="idle0000" x="0" y="0" width="2" height="2"/></TextureAtlas>');
+    return "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR42mP8z8Dwn4EIwDiqkL4KAcT9GO0U4BxoAAAAAElFTkSuQmCC";
+  }
+  if (cmd === "fs_write_b64") {
+    window.__fvSaved = [...(window.__fvSaved || []), args.path];
+    return args.path;
+  }
+  if (cmd === "fs_read_text") return "function onCreate()\n  makeLuaSprite('bg', 'stage/back', -600, -300)\n  addLuaSprite('bg', false)\nend\n";
+  if (cmd === "crash_logs") return [{ path: "/demo/crash/PsychEngine_2026-12-05.txt", name: "PsychEngine_2026-12-05.txt", modified: Date.now() - 3600e3, size: 2100 }];
+  if (cmd === "case_check") return { files: 320, refs: 140, fixed: 0, items: [{ level: "fixable", path: "characters/bf.json", line: 2, text: "Lo pide como «images/characters/Boyfriend.png» pero el archivo se llama «images/characters/BOYFRIEND.png»", wanted: "images/characters/Boyfriend.png", actual: "images/characters/BOYFRIEND.png" }] };
+  if (cmd === "pc_check") return [{ level: "bad", path: "scripts/intro.lua", line: 12, text: "os.execute: corre comandos de la PC, en el celular no existe" }, { level: "warn", path: "shaders/vcr.frag", line: 1, text: "#version en el shader: los celulares usan GLSL ES y puede no compilar" }];
+  if (cmd === "find_orphans") return { items: [{ path: "images/bg/old_sky.png", size: 3200000 }, { path: "sounds/unused.ogg", size: 400000 }], total: 3600000, checked: 220 };
   if (cmd === "list_trash") return [{ id: "1-demo", kind: "mod", title: "VS Demo", original: "/x/mods/VS Demo", deleted_at: Date.now() - 7200e3, size: 52e6, is_dir: true }];
   if (cmd === "trash_mod" || cmd === "trash_file") return { id: "demo", title: "demo" };
   if (cmd === "check_mod") return { files: 120, checked: 80, fixable: 1, fixed: 0, items: [{ level: "fixable", path: "data/hex/hex.json", text: "JSON con comas de más" }, { level: "warn", path: "scripts/glitch.lua", text: "Falta «end» para el «if» de la línea 12" }] };
@@ -61,7 +81,7 @@ async function demoCall(cmd) {
 const QUIET = new Set(["take_pending_import", "log_line", "get_logs"]);
 
 async function call(cmd, args = {}) {
-  if (!isTauri) return demoCall(cmd);
+  if (!isTauri) return demoCall(cmd, args);
   try {
     return await invoke(cmd, args);
   } catch (e) {
@@ -204,6 +224,32 @@ export const api = {
     }
     return call("native_call", { cmd: "openUrl", args: { url } });
   },
+
+  // Explorador (Modo creador)
+  fsList: (path) => call("fs_list", { path }),
+  fsReadText: (path) => call("fs_read_text", { path }),
+  fsWriteText: (path, text, backupDir = null) => call("fs_write_text", { path, text, backupDir }),
+  fsReadB64: (path, max = null) => call("fs_read_b64", { path, max }),
+  fsWriteB64: (path, b64) => call("fs_write_b64", { path, b64 }),
+  fsMkdir: (path) => call("fs_mkdir", { path }),
+  fsRename: (path, newName) => call("fs_rename", { path, newName }),
+  fsTransfer: (paths, dest, copy) => call("fs_transfer", { paths, dest, copy }),
+  fsTrash: (paths, trashDir) => call("fs_trash", { paths, trashDir }),
+  fsCase: (paths, mode, recursive) => call("fs_case", { paths, mode, recursive }),
+  fsSearch: (root, query, limit = 300) => call("fs_search", { root, query, limit }),
+  fsSize: (paths) => call("fs_size", { paths }),
+  fsApplyZip: (zipPath, dest, backupDir) => call("fs_apply_zip", { zipPath, dest, backupDir }),
+
+  // Herramientas de porter
+  caseCheck: (modPath, fix) => onPath(modPath, "case_check", (p) => call("case_check", { modPath: p, fix }), { syncBack: fix }),
+  pcCheck: (modPath) => onPath(modPath, "pc_check", (p) => call("pc_check", { modPath: p })),
+  findOrphans: (modPath) => onPath(modPath, "find_orphans", (p) => call("find_orphans", { modPath: p })),
+  moveOrphans: (modPath, rels, backupDir) => call("move_orphans", { modPath, rels, backupDir }),
+  oggAvailable: () => call("ogg_available").catch(() => false),
+  optimizeOggs: (id, modPath, backupDir, quality) =>
+    onPath(modPath, "optimize_oggs", (p) => call("optimize_oggs", { id, modPath: p, backupDir, quality }), { syncBack: true }),
+  crashLogs: (enginePath) => call("crash_logs", { enginePath }),
+  pathsExist: (base, rels) => call("paths_exist", { base, rels }),
 
   getLogs: () => call("get_logs"),
   clearLogs: () => call("clear_logs"),

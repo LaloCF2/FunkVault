@@ -9,3 +9,4 @@ src-tauri/gen/
 *.p12
 ANDROID_KEYSTORE*
 funkvault-firma*
+static/sprites/
