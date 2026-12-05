@@ -531,7 +531,10 @@
 {/if}
 
 {#if layer?.layer === "engine" && shownEngine}
-  <EngineDetail engine={shownEngine} onClose={closeLayer} />
+  <!-- Una pantalla nueva por motor: si no, al cambiar rápido se quedaban los mods del anterior. -->
+  {#key shownEngine.path}
+    <EngineDetail engine={shownEngine} onClose={closeLayer} />
+  {/key}
 {/if}
 
 {#if layer?.layer === "gbmod" && shown?.id}

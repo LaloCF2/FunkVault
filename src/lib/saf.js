@@ -49,7 +49,39 @@ function info(enginePath) {
 }
 
 const rel = (i, ...parts) => [i.base, ...parts].filter(Boolean).join("/");
-const dirOf = (folder, inDisabled) => (inDisabled ? `disabled-${folder}` : folder);
+
+// Carpeta de mods apagados: "disabled-mods" o, si ya existe, una "offmods" hecha a mano.
+const offDirs = new Map(); // ruta del motor → nombre
+const offChosen = new Map(); // ruta del motor → nombre elegido en los ajustes del motor
+
+/** Carpeta de apagados elegida a mano ("" = detectar sola). */
+export function setOffChoice(enginePath, name) {
+  if (name) offChosen.set(enginePath, name);
+  else offChosen.delete(enginePath);
+  offDirs.delete(enginePath);
+}
+async function offName(enginePath, folder) {
+  if (folder !== "mods") return `disabled-${folder}`;
+  if (offChosen.has(enginePath)) {
+    offDirs.set(enginePath, offChosen.get(enginePath));
+    return offChosen.get(enginePath);
+  }
+  if (offDirs.has(enginePath)) return offDirs.get(enginePath);
+  const i = info(enginePath);
+  const r = await nat("safList", { pkg: i.pkg, rel: rel(i) }).catch(() => null);
+  const names = (r?.items || []).filter((x) => x.dir).map((x) => x.name);
+  const name = names.find((n) => n === "disabled-mods") || names.find((n) => /^off[-_ ]?mods$/i.test(n)) || "disabled-mods";
+  offDirs.set(enginePath, name);
+  return name;
+}
+/** Nombre de la carpeta de apagados que ya se conoce (para armar rutas sin esperar). */
+export function offDir(enginePath, folder) {
+  return (folder === "mods" && offDirs.get(enginePath)) || `disabled-${folder}`;
+}
+
+async function dirOf(enginePath, folder, inDisabled) {
+  return inDisabled ? offName(enginePath, folder) : folder;
+}
 
 export async function status(pkg) {
   return nat("safStatus", { pkg });
@@ -63,9 +95,11 @@ export async function request(pkg) {
 /** Cuántos mods hay (para la tarjeta del motor). */
 export async function counts(enginePath) {
   const i = info(enginePath);
+  offDirs.delete(enginePath);
+  const off_ = await offName(enginePath, "mods");
   const [on, off] = await Promise.all([
     nat("safList", { pkg: i.pkg, rel: rel(i, "mods") }).catch(() => null),
-    nat("safList", { pkg: i.pkg, rel: rel(i, "disabled-mods") }).catch(() => null),
+    nat("safList", { pkg: i.pkg, rel: rel(i, off_) }).catch(() => null),
   ]);
   const n = (r) => (r?.items || []).filter((x) => x.dir).length;
   return { enabled: n(on), disabled: n(off), exists: Boolean(on?.exists) };
@@ -86,11 +120,14 @@ const MOD_HINTS = ["_polymod_meta.json", "pack.json", "data/", "songs/", "images
 
 export async function listMods(enginePath, folder) {
   const i = info(enginePath);
-  const r = await nat("safListMods", { pkg: i.pkg, dirs: [rel(i, folder), rel(i, `disabled-${folder}`)] });
+  offDirs.delete(enginePath);
+  const off = await offName(enginePath, folder);
+  const offRel = rel(i, off);
+  const r = await nat("safListMods", { pkg: i.pkg, dirs: [rel(i, folder), offRel] });
   const mods = [];
   const hidden = [];
   for (const m of r?.mods || []) {
-    const inDisabled = m.dir.endsWith(`disabled-${folder}`);
+    const inDisabled = m.dir === offRel;
     const kids = (m.children || []).map((c) => String(c).toLowerCase());
     const isMod = kids.some((k) => MOD_HINTS.includes(k));
     if (!isMod) {
@@ -119,26 +156,26 @@ export async function listMods(enginePath, folder) {
 
 export async function toggleMod(enginePath, folder, modId, enable) {
   const i = info(enginePath);
-  const from = rel(i, dirOf(folder, enable), modId);
-  await nat("safMove", { pkg: i.pkg, rel: from, to: rel(i, dirOf(folder, !enable)) });
+  const from = rel(i, await dirOf(enginePath, folder, enable), modId);
+  await nat("safMove", { pkg: i.pkg, rel: from, to: rel(i, await dirOf(enginePath, folder, !enable)) });
 }
 
 export async function deleteMod(enginePath, folder, modId, inDisabled) {
   const i = info(enginePath);
-  await nat("safDelete", { pkg: i.pkg, rel: rel(i, dirOf(folder, inDisabled), modId) });
+  await nat("safDelete", { pkg: i.pkg, rel: rel(i, await dirOf(enginePath, folder, inDisabled), modId) });
 }
 
 export async function renameMod(enginePath, folder, modId, newName, inDisabled) {
   const i = info(enginePath);
   const name = String(newName).trim();
   if (!name || /[\\/:*?"<>|]/.test(name)) throw new Error("Nombre no válido");
-  await nat("safRename", { pkg: i.pkg, rel: rel(i, dirOf(folder, inDisabled), modId), name });
+  await nat("safRename", { pkg: i.pkg, rel: rel(i, await dirOf(enginePath, folder, inDisabled), modId), name });
   return name;
 }
 
 export async function setModMeta(enginePath, folder, modId, inDisabled, meta) {
   const i = info(enginePath);
-  await nat("safWrite", { pkg: i.pkg, rel: rel(i, dirOf(folder, inDisabled), modId, ".funkvault.json"), text: JSON.stringify(meta, null, 2) });
+  await nat("safWrite", { pkg: i.pkg, rel: rel(i, await dirOf(enginePath, folder, inDisabled), modId, ".funkvault.json"), text: JSON.stringify(meta, null, 2) });
 }
 
 /** Papelera corta: se aparta dentro de la misma carpeta y se borra al confirmar. */
@@ -146,9 +183,10 @@ export async function softDelete(enginePath, folder, mod) {
   const i = info(enginePath);
   const hold = rel(i, ".funkvault-borrando");
   await nat("safDelete", { pkg: i.pkg, rel: `${hold}/${mod.id}` }).catch(() => {});
-  await nat("safMove", { pkg: i.pkg, rel: rel(i, dirOf(folder, mod.in_disabled), mod.id), to: hold });
+  const from = rel(i, await dirOf(enginePath, folder, mod.in_disabled));
+  await nat("safMove", { pkg: i.pkg, rel: `${from}/${mod.id}`, to: hold });
   return {
-    undo: () => nat("safMove", { pkg: i.pkg, rel: `${hold}/${mod.id}`, to: rel(i, dirOf(folder, mod.in_disabled)) }),
+    undo: () => nat("safMove", { pkg: i.pkg, rel: `${hold}/${mod.id}`, to: from }),
     commit: () => nat("safDelete", { pkg: i.pkg, rel: `${hold}/${mod.id}` }).catch(() => {}),
   };
 }
@@ -176,7 +214,7 @@ export async function modsUsage(enginePath, folder) {
   const { mods } = await listMods(enginePath, folder);
   const out = [];
   for (const m of mods) {
-    const u = await nat("safUsage", { pkg: i.pkg, rel: rel(i, dirOf(folder, m.in_disabled), m.id) }).catch(() => ({ size: 0, files: 0 }));
+    const u = await nat("safUsage", { pkg: i.pkg, rel: rel(i, await dirOf(enginePath, folder, m.in_disabled), m.id) }).catch(() => ({ size: 0, files: 0 }));
     out.push({ ...m, size: u.size, files: u.files });
   }
   return out;

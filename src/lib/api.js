@@ -38,7 +38,7 @@ async function demoCall(cmd, args = {}) {
   await new Promise((r) => setTimeout(r, 250));
   if (cmd === "storage_status") return demo.status;
   if (cmd === "scan_engines") return demo.engines;
-  if (cmd === "list_mods") return demo.mods;
+  if (cmd === "list_mods") return /Codename/.test(args.enginePath || "") ? { ...demo.mods, mods: demo.mods.mods.map((m) => ({ ...m, title: "CN " + m.title })) } : demo.mods;
   if (cmd === "list_apps") return { apps: [] };
   if (cmd === "take_pending_import") return { kind: "none" };
   if (cmd === "get_logs") return [{ ts: Date.now(), level: "info", msg: "Modo de prueba en navegador" }];
@@ -50,7 +50,7 @@ async function demoCall(cmd, args = {}) {
   if (cmd === "mods_usage") return demo.mods.mods.map((m, i) => ({ ...m, size: (i + 1) * 48e6, files: 300 * (i + 1) }));
   if (cmd === "fv_read_text") return "";
   if (cmd === "audit_mod") return { size: 182e6, files: 1240, images: 400, images_size: 120e6, audio: 30, audio_size: 50e6, videos: 1, videos_size: 12e6, shaders: 3, scripts: 12, songs: 6, weeks: 2, issues: [{ level: "warn", path: "images/bg/stage.png", text: "5000×3000: más de 4096 px, puede fallar en gama baja", size: 9e6 }] };
-  if (cmd === "app_version") return "0.7.0";
+  if (cmd === "app_version") return "0.6.0";
   if (cmd === "fs_list") return [
     { name: "images", path: "/demo/images", dir: true, size: 0, modified: Date.now(), ext: "", count: 12 },
     { name: "scripts", path: "/demo/scripts", dir: true, size: 0, modified: Date.now(), ext: "", count: 3 },
@@ -67,6 +67,10 @@ async function demoCall(cmd, args = {}) {
     return args.path;
   }
   if (cmd === "fs_read_text") return "function onCreate()\n  makeLuaSprite('bg', 'stage/back', -600, -300)\n  addLuaSprite('bg', false)\nend\n";
+  if (cmd === "sprite_check") return { checked: 14, items: [{ level: "bad", path: "characters/hex.json", line: 0, text: "La animación «singLEFT» busca «hex left» y no existe en el XML (el personaje se queda trabado o desaparece)" }] };
+  if (cmd === "song_check") return { checked: 4, items: [{ level: "warn", path: "data/glitcher", line: 0, text: "El chart pide voces y no hay songs/glitcher/Voices.ogg" }] };
+  if (cmd === "dup_files") return { groups: [{ size: 2400000, paths: ["images/hex.png", "images/backup/hex.png"] }], wasted: 2400000 };
+  if (cmd === "mod_replace") return { files: [{ path: "scripts/intro.lua", count: 3, line: 4, sample: "makeLuaSprite('bg', 'oldStage', 0, 0)" }], total: 3, applied: Boolean(args.apply) };
   if (cmd === "crash_logs") return [{ path: "/demo/crash/PsychEngine_2026-12-05.txt", name: "PsychEngine_2026-12-05.txt", modified: Date.now() - 3600e3, size: 2100 }];
   if (cmd === "case_check") return { files: 320, refs: 140, fixed: 0, items: [{ level: "fixable", path: "characters/bf.json", line: 2, text: "Lo pide como «images/characters/Boyfriend.png» pero el archivo se llama «images/characters/BOYFRIEND.png»", wanted: "images/characters/Boyfriend.png", actual: "images/characters/BOYFRIEND.png" }] };
   if (cmd === "pc_check") return [{ level: "bad", path: "scripts/intro.lua", line: 12, text: "os.execute: corre comandos de la PC, en el celular no existe" }, { level: "warn", path: "shaders/vcr.frag", line: 1, text: "#version en el shader: los celulares usan GLSL ES y puede no compilar" }];
@@ -159,7 +163,7 @@ export const api = {
     saf.isSaf(enginePath)
       ? viaSaf(
           "detect_mod",
-          saf.withLocalCopy(`${enginePath}/${inDisabled ? "disabled-" + folder : folder}/${modId}`, (local) => call("detect_path", { path: local }))
+          saf.withLocalCopy(`${enginePath}/${inDisabled ? saf.offDir(enginePath, folder) : folder}/${modId}`, (local) => call("detect_path", { path: local }))
         )
       : call("detect_mod", { enginePath, folder, modId, inDisabled }),
 
@@ -248,6 +252,11 @@ export const api = {
   oggAvailable: () => call("ogg_available").catch(() => false),
   optimizeOggs: (id, modPath, backupDir, quality) =>
     onPath(modPath, "optimize_oggs", (p) => call("optimize_oggs", { id, modPath: p, backupDir, quality }), { syncBack: true }),
+  modReplace: (modPath, find, replace, caseSensitive, apply, backupDir = null) =>
+    onPath(modPath, "mod_replace", (p) => call("mod_replace", { modPath: p, find, replace, caseSensitive, apply, backupDir }), { syncBack: apply }),
+  spriteCheck: (modPath) => onPath(modPath, "sprite_check", (p) => call("sprite_check", { modPath: p })),
+  songCheck: (modPath) => onPath(modPath, "song_check", (p) => call("song_check", { modPath: p })),
+  dupFiles: (modPath) => onPath(modPath, "dup_files", (p) => call("dup_files", { modPath: p })),
   crashLogs: (enginePath) => call("crash_logs", { enginePath }),
   pathsExist: (base, rels) => call("paths_exist", { base, rels }),
 
@@ -260,7 +269,7 @@ async function transferMod(args) {
   const fromSaf = saf.isSaf(args.fromEngine);
   const toSaf = saf.isSaf(args.toEngine);
   if (!fromSaf && !toSaf) return call("transfer_mod", args);
-  const fromPath = `${args.fromEngine}/${args.inDisabled ? "disabled-" + args.fromFolder : args.fromFolder}/${args.modId}`;
+  const fromPath = `${args.fromEngine}/${args.inDisabled ? (fromSaf ? saf.offDir(args.fromEngine, args.fromFolder) : "disabled-" + args.fromFolder) : args.fromFolder}/${args.modId}`;
   return viaSaf(
     "transfer_mod",
     (async () => {

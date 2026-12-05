@@ -379,8 +379,7 @@
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(5, 3, 10, 0.6);
-    backdrop-filter: blur(6px);
+    background: rgba(5, 3, 10, 0.75);
     animation: fade 0.2s ease;
   }
 

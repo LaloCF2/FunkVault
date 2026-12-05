@@ -212,10 +212,9 @@
     grid-template-columns: repeat(var(--n), 1fr);
     padding: 7px 6px;
     border-radius: 30px;
-    background: color-mix(in srgb, var(--surface-2) 82%, transparent);
+    /* Casi opaca y sin desenfoque: el desenfoque se recalcula en cada cuadro al deslizar. */
+    background: color-mix(in srgb, var(--surface-2) 96%, transparent);
     border: 1px solid rgba(255, 255, 255, 0.1);
-    backdrop-filter: blur(20px) saturate(1.5);
-    -webkit-backdrop-filter: blur(20px) saturate(1.5);
     box-shadow:
       0 18px 50px rgba(0, 0, 0, 0.55),
       inset 0 1px 0 rgba(255, 255, 255, 0.07);

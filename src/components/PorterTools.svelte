@@ -1,5 +1,11 @@
+<script module>
+  // Resultados guardados por mod mientras la app está abierta: al volver a entrar, salen al instante.
+  const memo = new Map();
+</script>
+
 <script>
   // Herramientas de porter para un mod (Modo creador).
+  import { untrack } from "svelte";
   import { slide, fly } from "svelte/transition";
   import Panel from "./Panel.svelte";
   import Icon from "./Icon.svelte";
@@ -18,18 +24,25 @@
   let open = $state("");
 
   const TOOLS = [
-    { id: "case", icon: "tag", color: "#2ee6ff", title: "Mayúsculas y minúsculas", text: "Lo que piden los scripts vs. cómo se llaman los archivos. Bf.png ≠ bf.png dentro del APK." },
-    { id: "pc", icon: "cpu", color: "#ff9f43", title: "Cosas de PC", text: "Comandos, teclado/mouse, ventanas, shaders y videos que fallan en el celular." },
-    { id: "orphans", icon: "dupe", color: "#ff5fb0", title: "Archivos sin usar", text: "Imágenes, audios y videos que nada carga: apártalos y baja el peso." },
-    { id: "audio", icon: "music", color: "#4ade80", title: "Comprimir audio", text: "Baja el peso de los .ogg (canciones y sonidos) con la calidad que elijas." },
-    { id: "credits", icon: "user", color: "#facc15", title: "Créditos", text: "Edita los créditos del mod sin pelearte con el formato." },
-    { id: "publish", icon: "send", color: "#b388ff", title: "Paquete para publicar", text: "Zip listo con buen nombre + texto para YouTube y Telegram." },
+    { id: "sprites", group: "check", icon: "image", color: "#ff6b7a", title: "Spritesheets", text: "Frames que se salen del PNG, PNG que falta y animaciones del personaje que no existen en el XML." },
+    { id: "songs", group: "check", icon: "music", color: "#ffd166", title: "Canciones y semanas", text: "Charts dañados, Inst o Voices que faltan y semanas que piden canciones que no están." },
+    { id: "case", group: "check", icon: "tag", color: "#2ee6ff", title: "Mayúsculas y minúsculas", text: "Lo que piden los scripts vs. cómo se llaman los archivos. Bf.png ≠ bf.png dentro del APK." },
+    { id: "pc", group: "check", icon: "cpu", color: "#ff9f43", title: "Cosas de PC", text: "Comandos, teclado/mouse, ventanas, shaders y videos que fallan en el celular." },
+    { id: "orphans", group: "check", icon: "dupe", color: "#ff5fb0", title: "Archivos sin usar", text: "Imágenes, audios y videos que nada carga: apártalos y baja el peso." },
+    { id: "dups", group: "check", icon: "copy", color: "#7c5cff", title: "Archivos repetidos", text: "Archivos idénticos dentro del mod (el mismo PNG en dos lugares, etc.)." },
+    { id: "replace", group: "edit", icon: "search", color: "#2ee6ff", title: "Buscar y reemplazar en todo el mod", text: "Cambia un texto en todos los scripts, JSON y XML de una vez (con vista previa)." },
+    { id: "audio", group: "edit", icon: "music", color: "#4ade80", title: "Comprimir audio", text: "Baja el peso de los .ogg (canciones y sonidos) con la calidad que elijas." },
+    { id: "credits", group: "edit", icon: "user", color: "#facc15", title: "Créditos", text: "Edita los créditos del mod sin pelearte con el formato." },
+    { id: "publish", group: "edit", icon: "send", color: "#b388ff", title: "Paquete para publicar", text: "Zip listo con buen nombre + texto para YouTube y Telegram." },
   ];
 
   function toggle(id) {
     haptic();
     open = open === id ? "" : id;
     if (open === "case" && !caseRep) runCase(false);
+    if (open === "sprites" && !spr) runSprites();
+    if (open === "songs" && !songsRep) runSongs();
+    if (open === "dups" && !dups) runDups();
     if (open === "pc" && !pcRep) runPc();
     if (open === "orphans" && !orph) runOrphans();
     if (open === "audio" && oggOk === null) api.oggAvailable().then((v) => (oggOk = v));
@@ -39,13 +52,112 @@
 
   const levelIco = { bad: "close", warn: "alert", info: "info", fixable: "wand", fixed: "check" };
 
+  // ---------- Revisar todo ----------
+  let allBusy = $state(false);
+  async function runAll() {
+    haptic();
+    allBusy = true;
+    open = "";
+    const all = (p) => Promise.allSettled([runSprites(p), runSongs(p), runCase(false, p), runPc(p), runOrphans(p), runDups(p)]);
+    // FNF oficial: se copia el mod una sola vez y se revisa esa copia con todo.
+    if (isSaf) await safApi.withLocalCopy(modPath, all).catch((e) => toast(errorText(e), "error"));
+    else await all(modPath);
+    allBusy = false;
+    haptic("confirm");
+  }
+
+  const SHORT = { sprites: "Sprites", songs: "Canciones", case: "Mayúsculas", pc: "De PC", orphans: "Sin usar", dups: "Repetidos" };
+  const bad = (items) => (items || []).filter((i) => i.level === "bad" || i.level === "fixable").length;
+  let summary = $derived([
+    { id: "sprites", n: spr ? bad(spr.items) : null, done: Boolean(spr) },
+    { id: "songs", n: songsRep ? bad(songsRep.items) : null, done: Boolean(songsRep) },
+    { id: "case", n: caseRep ? caseRep.items.filter((i) => i.level !== "fixed").length : null, done: Boolean(caseRep) },
+    { id: "pc", n: pcRep ? pcRep.filter((i) => i.level !== "info").length : null, done: Boolean(pcRep) },
+    { id: "orphans", n: orph ? orph.items.length : null, done: Boolean(orph), extra: orph?.total },
+    { id: "dups", n: dups ? dups.groups.length : null, done: Boolean(dups), extra: dups?.wasted },
+  ]);
+  let anyDone = $derived(summary.some((x) => x.done));
+
+  function openTool(id) {
+    haptic();
+    open = id;
+    requestAnimationFrame(() => document.getElementById(`pt-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
+  // ---------- Spritesheets ----------
+  let spr = $state(memo.get(untrack(() => modPath))?.spr ?? null);
+  let sprBusy = $state(false);
+  async function runSprites(p = modPath) {
+    sprBusy = true;
+    try {
+      spr = await api.spriteCheck(p);
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    sprBusy = false;
+  }
+
+  // ---------- Canciones ----------
+  let songsRep = $state(memo.get(untrack(() => modPath))?.songsRep ?? null);
+  let songsBusy = $state(false);
+  async function runSongs(p = modPath) {
+    songsBusy = true;
+    try {
+      songsRep = await api.songCheck(p);
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    songsBusy = false;
+  }
+
+  // ---------- Repetidos ----------
+  let dups = $state(memo.get(untrack(() => modPath))?.dups ?? null);
+  let dupsBusy = $state(false);
+  async function runDups(p = modPath) {
+    dupsBusy = true;
+    try {
+      dups = await api.dupFiles(p);
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    dupsBusy = false;
+  }
+
+  // ---------- Buscar y reemplazar ----------
+  let rFind = $state("");
+  let rRepl = $state("");
+  let rCase = $state(false);
+  let rRes = $state(null);
+  let rBusy = $state(false);
+  async function runReplace(apply) {
+    if (!rFind) return toast("Escribe qué buscar", "error");
+    rBusy = true;
+    try {
+      rRes = await api.modReplace(modPath, rFind, rRepl, rCase, apply, apply ? `${dirs().backups}/Reemplazos/${mod.id.replace(/[\\/:*?"<>|]/g, "_")}` : null);
+      if (apply) {
+        haptic("confirm");
+        toast(`${rRes.total} cambio(s) en ${rRes.files.length} archivo(s). Los originales quedaron en Respaldos/Reemplazos.`);
+        caseRep = null;
+        spr = null;
+      }
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    rBusy = false;
+  }
+
+  // Guardar y recuperar resultados (para no volver a revisar si sales y entras).
+  $effect(() => {
+    memo.set(modPath, { spr, songsRep, dups, caseRep, pcRep, orph });
+  });
+
   // ---------- Mayúsculas ----------
-  let caseRep = $state(null);
+  let caseRep = $state(memo.get(untrack(() => modPath))?.caseRep ?? null);
   let caseBusy = $state(false);
-  async function runCase(fix) {
+  async function runCase(fix, p = modPath) {
     caseBusy = true;
     try {
-      caseRep = await api.caseCheck(modPath, fix);
+      caseRep = await api.caseCheck(p, fix);
       if (fix) {
         haptic("confirm");
         toast(`${caseRep.fixed} nombre(s) corregidos`);
@@ -58,12 +170,12 @@
   let caseFixable = $derived(caseRep?.items.filter((i) => i.level === "fixable").length || 0);
 
   // ---------- Cosas de PC ----------
-  let pcRep = $state(null);
+  let pcRep = $state(memo.get(untrack(() => modPath))?.pcRep ?? null);
   let pcBusy = $state(false);
-  async function runPc() {
+  async function runPc(p = modPath) {
     pcBusy = true;
     try {
-      pcRep = await api.pcCheck(modPath);
+      pcRep = await api.pcCheck(p);
     } catch (e) {
       toast(errorText(e), "error");
     }
@@ -71,13 +183,13 @@
   }
 
   // ---------- Sin usar ----------
-  let orph = $state(null);
+  let orph = $state(memo.get(untrack(() => modPath))?.orph ?? null);
   let orphBusy = $state(false);
-  let orphPick = $state([]);
-  async function runOrphans() {
+  let orphPick = $state(untrack(() => orph?.items.map((i) => i.path) || []));
+  async function runOrphans(p = modPath) {
     orphBusy = true;
     try {
-      orph = await api.findOrphans(modPath);
+      orph = await api.findOrphans(p);
       orphPick = orph.items.map((i) => i.path);
     } catch (e) {
       toast(errorText(e), "error");
@@ -294,9 +406,32 @@
     <button onclick={() => onSprites?.()}><Icon name="wand" size={18} /> Spritesheet Generator</button>
   </div>
 
+  <div class="all">
+    <div class="all-head">
+      <span class="all-ico"><Icon name="bolt" size={22} /></span>
+      <span class="all-tx"><b>Revisar todo</b><small>Spritesheets, canciones, mayúsculas, cosas de PC, sin usar y repetidos, de un jalón</small></span>
+      <button class="btn btn-main" onclick={runAll} disabled={allBusy}>{#if allBusy}<Loader size={5} color="#fff" />{:else}Revisar{/if}</button>
+    </div>
+    {#if anyDone || allBusy}
+      <div class="sum" transition:slide={{ duration: motion(220) }}>
+        {#each summary as x}
+          {@const t = TOOLS.find((tt) => tt.id === x.id)}
+          <button class="sum-chip" class:ok={x.done && !x.n} class:warn={x.n} style="--c:{t.color}" onclick={() => openTool(x.id)}>
+            <Icon name={t.icon} size={14} />
+            <span>{SHORT[x.id]}</span>
+            <b>{#if !x.done}{allBusy ? "…" : "—"}{:else if x.n}{x.n}{:else}<Icon name="check" size={12} stroke={3} />{/if}</b>
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
+
   <div class="tools">
     {#each TOOLS as t, i (t.id)}
-      <section class="tool" class:open={open === t.id} style="--c:{t.color}; --d:{i * 40}ms">
+      {#if i === 0 || TOOLS[i - 1].group !== t.group}
+        <p class="group">{t.group === "check" ? "Revisar" : "Editar y publicar"}</p>
+      {/if}
+      <section class="tool" id="pt-{t.id}" class:open={open === t.id} style="--c:{t.color}; --d:{Math.min(i, 6) * 35}ms">
         <button class="head" onclick={() => toggle(t.id)}>
           <span class="ico"><Icon name={t.icon} size={21} /></span>
           <span class="tx"><b>{t.title}</b><small>{t.text}</small></span>
@@ -305,7 +440,67 @@
 
         {#if open === t.id}
           <div class="body" transition:slide={{ duration: motion(260) }}>
-            {#if t.id === "case"}
+            {#if t.id === "sprites"}
+              {#if sprBusy && !spr}
+                <div class="center"><Loader label="Leyendo XML y personajes…" /></div>
+              {:else if spr}
+                <p class="note">Revisé {spr.checked} spritesheet(s).</p>
+                {#each spr.items as it}
+                  <div class="issue {it.level}"><Icon name={levelIco[it.level] || "info"} size={15} stroke={2.6} /><span><b>{it.path}</b><small>{it.text}</small></span></div>
+                {:else}
+                  <p class="good"><Icon name="check" size={16} /> Los XML cuadran con sus PNG y las animaciones existen.</p>
+                {/each}
+                <button class="btn ghost full" onclick={() => runSprites()} disabled={sprBusy}><Icon name="refresh" size={16} /> Revisar otra vez</button>
+              {/if}
+            {:else if t.id === "songs"}
+              {#if songsBusy && !songsRep}
+                <div class="center"><Loader label="Revisando charts y audios…" /></div>
+              {:else if songsRep}
+                <p class="note">{songsRep.checked} canción(es) con chart en data/.</p>
+                {#each songsRep.items as it}
+                  <div class="issue {it.level}"><Icon name={levelIco[it.level] || "info"} size={15} stroke={2.6} /><span><b>{it.path}</b><small>{it.text}</small></span></div>
+                {:else}
+                  <p class="good"><Icon name="check" size={16} /> Cada canción tiene su chart, Inst y voces.</p>
+                {/each}
+                <button class="btn ghost full" onclick={() => runSongs()} disabled={songsBusy}><Icon name="refresh" size={16} /> Revisar otra vez</button>
+              {/if}
+            {:else if t.id === "dups"}
+              {#if dupsBusy && !dups}
+                <div class="center"><Loader label="Comparando archivos…" /></div>
+              {:else if dups}
+                {#if dups.groups.length}
+                  <p class="note">{dups.groups.length} grupo(s) de archivos iguales: sobran {formatBytes(dups.wasted)}. Si borras uno, revisa que los scripts no lo pidan por ese nombre.</p>
+                  {#each dups.groups.slice(0, 40) as g}
+                    <div class="dup">
+                      <small>{formatBytes(g.size)} × {g.paths.length}</small>
+                      {#each g.paths as pth}<span>{pth}</span>{/each}
+                    </div>
+                  {/each}
+                  {#if !isSaf}<button class="btn ghost full" onclick={() => onExplore?.()}><Icon name="folderOpen" size={16} /> Abrir archivos para quitarlos</button>{/if}
+                {:else}
+                  <p class="good"><Icon name="check" size={16} /> No hay archivos repetidos.</p>
+                {/if}
+              {/if}
+            {:else if t.id === "replace"}
+              <div class="form">
+                <label>Buscar<input class="f" bind:value={rFind} placeholder="Ej. oldStage, characters/BF, ../" oninput={() => (rRes = null)} /></label>
+                <label>Cambiar por<input class="f" bind:value={rRepl} placeholder="Déjalo vacío para borrarlo" /></label>
+                <label class="chk"><input type="checkbox" bind:checked={rCase} onchange={() => (rRes = null)} /> Distinguir mayúsculas</label>
+              </div>
+              {#if rRes}
+                <p class="note">{rRes.applied ? "Cambiado" : "Aparece"} {rRes.total} vez/veces en {rRes.files.length} archivo(s):</p>
+                <div class="olist">
+                  {#each rRes.files as f}
+                    <div class="rrow"><b>{f.path}</b><small>{f.count}× · línea {f.line}: {f.sample}</small></div>
+                  {/each}
+                </div>
+              {/if}
+              <div class="two">
+                <button class="btn ghost" onclick={() => runReplace(false)} disabled={rBusy || !rFind}><Icon name="search" size={16} /> Ver dónde</button>
+                <button class="btn btn-main" onclick={() => runReplace(true)} disabled={rBusy || !rFind || !rRes?.total || rRes.applied}>{#if rBusy}<Loader size={5} color="#fff" />{:else}<Icon name="check" size={16} /> Reemplazar{/if}</button>
+              </div>
+              <p class="note">Primero toca «Ver dónde». Los archivos originales se guardan en Respaldos/Reemplazos.</p>
+            {:else if t.id === "case"}
               {#if caseBusy && !caseRep}
                 <div class="center"><Loader label="Leyendo scripts y JSON…" /></div>
               {:else if caseRep}
@@ -342,7 +537,7 @@
                 {:else}
                   <p class="good"><Icon name="check" size={16} /> No vi nada de PC que falle en el celular.</p>
                 {/each}
-                <button class="btn ghost full" onclick={runPc} disabled={pcBusy}><Icon name="refresh" size={16} /> Revisar otra vez</button>
+                <button class="btn ghost full" onclick={() => runPc()} disabled={pcBusy}><Icon name="refresh" size={16} /> Revisar otra vez</button>
               {/if}
             {:else if t.id === "orphans"}
               {#if orphBusy && !orph}
@@ -468,6 +663,157 @@
 </Panel>
 
 <style>
+  .all {
+    padding: 14px;
+    margin-bottom: 14px;
+    border-radius: 20px;
+    background: linear-gradient(130deg, color-mix(in srgb, var(--accent) 18%, transparent), var(--card) 70%);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+
+  .all-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .all-ico {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    color: #0b0912;
+    background: linear-gradient(135deg, var(--accent-3), var(--accent));
+  }
+
+  .all-tx {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .all-tx small {
+    color: var(--muted);
+    font-size: 0.74rem;
+    line-height: 1.3;
+  }
+
+  .all-head .btn {
+    padding: 11px 16px;
+  }
+
+  .sum {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 7px;
+    margin-top: 12px;
+  }
+
+  .sum-chip {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 9px;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.25);
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--c);
+  }
+
+  .sum-chip span {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sum-chip b {
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 11px;
+    display: grid;
+    place-items: center;
+    font-size: 0.72rem;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .sum-chip.ok b {
+    color: #0b0912;
+    background: var(--ok);
+  }
+
+  .sum-chip.warn b {
+    color: #0b0912;
+    background: var(--warn);
+  }
+
+  .group {
+    margin: 10px 4px 0;
+    font-size: 0.74rem;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .dup {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 9px 10px;
+    margin-bottom: 6px;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.22);
+    font-size: 0.76rem;
+    word-break: break-all;
+  }
+
+  .dup small {
+    color: var(--c);
+    font-weight: 800;
+  }
+
+  .rrow {
+    display: flex;
+    flex-direction: column;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    font-size: 0.76rem;
+    word-break: break-all;
+  }
+
+  .rrow small {
+    color: var(--muted);
+  }
+
+  .chk {
+    display: flex !important;
+    grid-template-columns: none !important;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .chk input {
+    accent-color: var(--c);
+    width: 17px;
+    height: 17px;
+  }
+
+  .tool {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 84px;
+  }
+
   .quick {
     display: flex;
     gap: 8px;

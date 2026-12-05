@@ -25,12 +25,12 @@
   ];
 
   const news = [
-    "Mods del FNF oficial (V-Slice) desde su carpeta",
+    "Mods del FNF oficial desde su Data Folder",
     "Instalar desde un archivo del celular",
     "Aviso si bajas con datos (o espera al Wi-Fi)",
     "Buscar qué mod hace que el juego se cierre",
-    "Temas, color propio y tarjetas de motor personalizables",
-    "MediaFire arreglado y Explorar más fluido",
+    "Temas y tarjetas de motor con hasta 5 colores",
+    "MediaFire arreglado y todo más fluido",
   ];
 
   $effect(() => onBack(() => (step > 0 ? go(step - 1) : true)));

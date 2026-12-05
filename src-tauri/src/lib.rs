@@ -120,6 +120,10 @@ pub fn run() {
             porter::optimize_oggs,
             porter::crash_logs,
             porter::paths_exist,
+            porter::mod_replace,
+            porter::sprite_check,
+            porter::song_check,
+            porter::dup_files,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar FunkVault");

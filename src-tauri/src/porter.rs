@@ -825,6 +825,447 @@ pub async fn paths_exist(base: String, rels: Vec<String>) -> Result<Vec<PathChec
     .map_err(|e| format!("Error interno: {e}"))?
 }
 
+// ---------- Buscar y reemplazar en todo el mod ----------
+
+#[derive(Serialize)]
+pub struct ReplaceHit {
+    pub path: String,
+    pub count: usize,
+    /// Primera línea donde aparece (para mostrarla).
+    pub line: usize,
+    pub sample: String,
+}
+
+#[derive(Serialize)]
+pub struct ReplaceReport {
+    pub files: Vec<ReplaceHit>,
+    pub total: usize,
+    pub applied: bool,
+}
+
+fn find_all(hay: &str, needle: &str, case: bool) -> Vec<usize> {
+    if needle.is_empty() {
+        return vec![];
+    }
+    let (h, n) = if case { (hay.to_string(), needle.to_string()) } else { (hay.to_lowercase(), needle.to_lowercase()) };
+    // to_lowercase puede cambiar largos con letras raras: si pasa, se busca exacto.
+    if !case && (h.len() != hay.len() || n.len() != needle.len()) {
+        return hay.match_indices(needle).map(|(i, _)| i).collect();
+    }
+    h.match_indices(&n).map(|(i, _)| i).collect()
+}
+
+pub fn replace_impl(dir: &Path, find: &str, repl: &str, case: bool, apply: bool, backup: Option<&Path>) -> ReplaceReport {
+    let mut files = Vec::new();
+    let mut total = 0;
+    for (rel, (p, _)) in walk(dir) {
+        if !is_text(&rel) {
+            continue;
+        }
+        let Some(text) = read_text(&p) else { continue };
+        let hits = find_all(&text, find, case);
+        if hits.is_empty() {
+            continue;
+        }
+        let first = hits[0];
+        let line = text[..first].matches('\n').count() + 1;
+        let sample = text.lines().nth(line - 1).unwrap_or("").trim().chars().take(140).collect();
+        total += hits.len();
+        if apply {
+            if let Some(b) = backup {
+                let to = b.join(&rel);
+                if let Some(par) = to.parent() {
+                    let _ = fs::create_dir_all(par);
+                }
+                let _ = fs::copy(&p, &to);
+            }
+            let mut out = String::with_capacity(text.len());
+            let mut last = 0;
+            for i in &hits {
+                out.push_str(&text[last..*i]);
+                out.push_str(repl);
+                last = i + find.len();
+            }
+            out.push_str(&text[last..]);
+            let _ = fs::write(&p, out);
+        }
+        files.push(ReplaceHit { path: rel, count: hits.len(), line, sample });
+    }
+    files.sort_by(|a, b| b.count.cmp(&a.count));
+    ReplaceReport { files, total, applied: apply }
+}
+
+#[tauri::command]
+pub async fn mod_replace(mod_path: String, find: String, replace: String, case_sensitive: bool, apply: bool, backup_dir: Option<String>) -> Result<ReplaceReport, String> {
+    let dir = check_mod_dir(&mod_path)?;
+    if find.is_empty() {
+        return Err("Escribe qué buscar".into());
+    }
+    let backup = match backup_dir.filter(|b| !b.is_empty()) {
+        Some(b) => Some(files::check(&b)?),
+        None => None,
+    };
+    let r = tauri::async_runtime::spawn_blocking(move || replace_impl(&dir, &find, &replace, case_sensitive, apply, backup.as_deref()))
+        .await
+        .map_err(|e| format!("Error interno: {e}"))?;
+    if apply {
+        logs::info(&format!("Reemplazo en {mod_path}: {} cambio(s) en {} archivo(s)", r.total, r.files.len()));
+    }
+    Ok(r)
+}
+
+// ---------- Revisor de spritesheets ----------
+
+/// Atributos de una etiqueta XML sencilla: name="x" width="10"…
+fn attrs(tag: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let b = tag.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        // nombre
+        while i < b.len() && !(b[i].is_ascii_alphabetic() || b[i] == b'_') {
+            i += 1;
+        }
+        let s = i;
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'-' || b[i] == b':') {
+            i += 1;
+        }
+        let key = &tag[s..i];
+        while i < b.len() && b[i] == b' ' {
+            i += 1;
+        }
+        if i >= b.len() || b[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < b.len() && b[i] == b' ' {
+            i += 1;
+        }
+        if i >= b.len() || (b[i] != b'"' && b[i] != b'\'') {
+            continue;
+        }
+        let q = b[i];
+        i += 1;
+        let vs = i;
+        while i < b.len() && b[i] != q {
+            i += 1;
+        }
+        out.insert(key.to_lowercase(), tag[vs..i.min(b.len())].to_string());
+        i += 1;
+    }
+    out
+}
+
+/// Ancho y alto de un PNG leyendo solo su encabezado.
+fn png_size(p: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut f = fs::File::open(p).ok()?;
+    let mut h = [0u8; 24];
+    f.read_exact(&mut h).ok()?;
+    if &h[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    Some((u32::from_be_bytes([h[16], h[17], h[18], h[19]]), u32::from_be_bytes([h[20], h[21], h[22], h[23]])))
+}
+
+struct Atlas {
+    image: String,
+    frames: Vec<(String, i64, i64, i64, i64)>,
+}
+
+fn read_atlas(text: &str) -> Atlas {
+    let mut image = String::new();
+    if let Some(i) = text.find("<TextureAtlas") {
+        let end = text[i..].find('>').map(|e| i + e).unwrap_or(text.len());
+        image = attrs(&text[i + 13..end]).get("imagepath").cloned().unwrap_or_default();
+    }
+    let mut frames = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("<SubTexture") {
+        let tail = &rest[i + 11..];
+        let end = tail.find('>').unwrap_or(tail.len());
+        let a = attrs(&tail[..end]);
+        let num = |k: &str| a.get(k).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v as i64).unwrap_or(0);
+        frames.push((a.get("name").cloned().unwrap_or_default(), num("x"), num("y"), num("width"), num("height")));
+        rest = &tail[end.min(tail.len())..];
+    }
+    Atlas { image, frames }
+}
+
+pub fn sprites_impl(dir: &Path) -> (usize, Vec<Issue>) {
+    let all = walk(dir);
+    let mut lower: HashMap<String, String> = HashMap::new();
+    for k in all.keys() {
+        lower.insert(k.to_lowercase(), k.clone());
+    }
+    let mut out = Vec::new();
+    let mut atlases: HashMap<String, Vec<String>> = HashMap::new(); // xml (sin extensión, minúsculas) → nombres de frames
+    let mut checked = 0;
+    for (rel, (p, _)) in &all {
+        if ext_of(rel) != "xml" {
+            continue;
+        }
+        let Some(text) = read_text(p) else { continue };
+        if !text.contains("<SubTexture") {
+            continue;
+        }
+        checked += 1;
+        let at = read_atlas(&text);
+        let dir_rel = rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+        let png_rel = if at.image.is_empty() {
+            rel.trim_end_matches(".xml").trim_end_matches(".XML").to_string() + ".png"
+        } else if dir_rel.is_empty() {
+            at.image.clone()
+        } else {
+            format!("{dir_rel}/{}", at.image)
+        };
+        let base = rel[..rel.len() - 4].to_lowercase();
+        atlases.insert(base.clone(), at.frames.iter().map(|f| f.0.clone()).collect());
+        // ¿Existe el PNG? (también con el mismo nombre que el XML)
+        let same_png = format!("{}.png", &rel[..rel.len() - 4]);
+        let png_path = all
+            .get(&png_rel)
+            .or_else(|| lower.get(&png_rel.to_lowercase()).and_then(|k| all.get(k)))
+            .or_else(|| all.get(&same_png))
+            .map(|(p, _)| p.clone());
+        let Some(png) = png_path else {
+            out.push(issue("bad", rel, 0, format!("Falta la imagen «{}» de este XML", png_rel.rsplit('/').next().unwrap_or(&png_rel))));
+            continue;
+        };
+        let size = png_size(&png);
+        let mut zero = 0;
+        let mut outside = 0;
+        let mut first_out = String::new();
+        for (name, x, y, w, h) in &at.frames {
+            if *w <= 0 || *h <= 0 {
+                zero += 1;
+            }
+            if let Some((pw, ph)) = size {
+                if x + w > pw as i64 + 1 || y + h > ph as i64 + 1 || *x < 0 || *y < 0 {
+                    outside += 1;
+                    if first_out.is_empty() {
+                        first_out = name.clone();
+                    }
+                }
+            }
+        }
+        if outside > 0 {
+            out.push(issue("bad", rel, 0, format!("{outside} frame(s) se salen del PNG (por ejemplo «{first_out}»): el PNG no corresponde a este XML o se recortó")));
+        }
+        if zero > 0 {
+            out.push(issue("warn", rel, 0, format!("{zero} frame(s) miden 0 de ancho o alto")));
+        }
+        if let Some((pw, ph)) = size {
+            if pw > 4096 || ph > 4096 {
+                out.push(issue("warn", rel, 0, format!("El PNG mide {pw}×{ph}: más de 4096 puede fallar en gama baja")));
+            }
+        }
+    }
+    // Personajes de Psych: cada animación debe existir en su XML.
+    for (rel, (p, _)) in &all {
+        if !(rel.starts_with("characters/") && rel.ends_with(".json")) {
+            continue;
+        }
+        let Some(text) = read_text(p) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let image = v.get("image").and_then(|x| x.as_str()).unwrap_or("");
+        if image.is_empty() {
+            continue;
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut found_any = false;
+        for img in image.split(',') {
+            let key = format!("images/{}", img.trim()).to_lowercase();
+            if let Some(n) = atlases.get(&key) {
+                found_any = true;
+                names.extend(n.iter().cloned());
+            } else if lower.contains_key(&format!("{key}/animation.json")) {
+                found_any = true; // Animate atlas: no se revisa
+                names.clear();
+                break;
+            }
+        }
+        if !found_any {
+            if !lower.contains_key(&format!("images/{}.png", image.split(',').next().unwrap_or("").trim()).to_lowercase()) {
+                out.push(issue("bad", rel, 0, format!("Pide la imagen «images/{image}» y no está en el mod (puede venir del juego base)")));
+            }
+            continue;
+        }
+        if names.is_empty() {
+            continue;
+        }
+        for a in v.get("animations").and_then(|x| x.as_array()).into_iter().flatten() {
+            let prefix = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let anim = a.get("anim").and_then(|x| x.as_str()).unwrap_or(prefix);
+            if prefix.is_empty() {
+                continue;
+            }
+            if !names.iter().any(|n| n.starts_with(prefix)) {
+                let mut it = issue("bad", rel, 0, format!("La animación «{anim}» busca «{prefix}» y no existe en el XML (el personaje se queda trabado o desaparece)"));
+                it.wanted = prefix.to_string();
+                out.push(it);
+            }
+        }
+    }
+    out.sort_by(|a, b| lvl(&a.level).cmp(&lvl(&b.level)).then_with(|| a.path.cmp(&b.path)));
+    (checked, out)
+}
+
+#[derive(Serialize)]
+pub struct CheckReport {
+    pub checked: usize,
+    pub items: Vec<Issue>,
+}
+
+#[tauri::command]
+pub async fn sprite_check(mod_path: String) -> Result<CheckReport, String> {
+    let dir = check_mod_dir(&mod_path)?;
+    let (checked, items) = tauri::async_runtime::spawn_blocking(move || sprites_impl(&dir)).await.map_err(|e| format!("Error interno: {e}"))?;
+    Ok(CheckReport { checked, items })
+}
+
+// ---------- Revisor de canciones (Psych) ----------
+
+pub fn songs_impl(dir: &Path) -> (usize, Vec<Issue>) {
+    let all = walk(dir);
+    let mut lower: HashSet<String> = HashSet::new();
+    for k in all.keys() {
+        lower.insert(k.to_lowercase());
+    }
+    let has = |p: &str| lower.contains(&p.to_lowercase());
+    let mut out = Vec::new();
+    let mut songs: Vec<String> = Vec::new();
+    // Canciones con chart en data/<canción>/<canción>*.json
+    let Ok(rd) = fs::read_dir(dir.join("data")) else { return (0, out) };
+    for e in rd.flatten() {
+        if !e.path().is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        let charts: Vec<PathBuf> = fs::read_dir(e.path())
+            .map(|r| {
+                r.flatten()
+                    .map(|f| f.path())
+                    .filter(|p| p.extension().map(|x| x == "json").unwrap_or(false) && !p.file_name().map(|n| n.to_string_lossy().starts_with("events")).unwrap_or(false))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if charts.is_empty() {
+            continue;
+        }
+        songs.push(name.clone());
+        let song_dir = format!("songs/{}", song_path(&name));
+        let mut needs_voices = false;
+        let mut broken = Vec::new();
+        for c in &charts {
+            match read_text(c).map(|t| serde_json::from_str::<serde_json::Value>(&t)) {
+                Some(Ok(v)) => {
+                    let song = v.get("song").filter(|s| s.is_object()).unwrap_or(&v);
+                    if song.get("needsVoices").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        needs_voices = true;
+                    }
+                }
+                _ => broken.push(c.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+            }
+        }
+        for b in broken {
+            out.push(issue("bad", &format!("data/{name}/{b}"), 0, "El chart no es un JSON válido (la canción no va a abrir)"));
+        }
+        if !has(&format!("{song_dir}/Inst.ogg")) {
+            out.push(issue("bad", &format!("data/{name}"), 0, format!("Falta {song_dir}/Inst.ogg")));
+        }
+        let voices = has(&format!("{song_dir}/Voices.ogg")) || has(&format!("{song_dir}/Voices-Player.ogg")) || has(&format!("{song_dir}/Voices-Opponent.ogg"));
+        if needs_voices && !voices {
+            out.push(issue("warn", &format!("data/{name}"), 0, format!("El chart pide voces y no hay {song_dir}/Voices.ogg")));
+        }
+    }
+    // Semanas que piden canciones que no están.
+    let known: HashSet<String> = songs.iter().map(|s| song_path(s)).collect();
+    for (rel, (p, _)) in &all {
+        if !(rel.starts_with("weeks/") && rel.ends_with(".json")) {
+            continue;
+        }
+        let Some(text) = read_text(p) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            out.push(issue("bad", rel, 0, "La semana no es un JSON válido (no sale en el menú)"));
+            continue;
+        };
+        for s in v.get("songs").and_then(|x| x.as_array()).into_iter().flatten() {
+            let Some(name) = s.get(0).and_then(|x| x.as_str()) else { continue };
+            if !known.contains(&song_path(name)) && !songs.is_empty() {
+                out.push(issue("warn", rel, 0, format!("Pide la canción «{name}» y no tiene chart en data/ (si es del juego base, ignóralo)")));
+            }
+            if let Some(icon) = s.get(1).and_then(|x| x.as_str()) {
+                let ok = has(&format!("images/icons/icon-{icon}.png")) || has(&format!("images/icons/{icon}.png"));
+                if !ok && !icon.is_empty() && !["bf", "dad", "gf", "face"].contains(&icon) {
+                    out.push(issue("info", rel, 0, format!("Ícono «{icon}» no está en el mod (si es del juego base, ignóralo)")));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| lvl(&a.level).cmp(&lvl(&b.level)).then_with(|| a.path.cmp(&b.path)));
+    (songs.len(), out)
+}
+
+#[tauri::command]
+pub async fn song_check(mod_path: String) -> Result<CheckReport, String> {
+    let dir = check_mod_dir(&mod_path)?;
+    let (checked, items) = tauri::async_runtime::spawn_blocking(move || songs_impl(&dir)).await.map_err(|e| format!("Error interno: {e}"))?;
+    Ok(CheckReport { checked, items })
+}
+
+// ---------- Archivos repetidos ----------
+
+#[derive(Serialize)]
+pub struct DupGroup {
+    pub size: u64,
+    pub paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct DupReport {
+    pub groups: Vec<DupGroup>,
+    pub wasted: u64,
+}
+
+pub fn dups_impl(dir: &Path) -> DupReport {
+    use std::hash::{Hash, Hasher};
+    let mut by_size: HashMap<u64, Vec<(String, PathBuf)>> = HashMap::new();
+    for (rel, (p, size)) in walk(dir) {
+        if size >= 2048 {
+            by_size.entry(size).or_default().push((rel, p));
+        }
+    }
+    let mut groups = Vec::new();
+    for (size, list) in by_size {
+        if list.len() < 2 {
+            continue;
+        }
+        let mut by_hash: HashMap<u64, Vec<String>> = HashMap::new();
+        for (rel, p) in list {
+            let Ok(bytes) = fs::read(&p) else { continue };
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut h);
+            by_hash.entry(h.finish()).or_default().push(rel);
+        }
+        for (_, mut paths) in by_hash {
+            if paths.len() > 1 {
+                paths.sort();
+                groups.push(DupGroup { size, paths });
+            }
+        }
+    }
+    groups.sort_by(|a, b| (b.size * (b.paths.len() as u64 - 1)).cmp(&(a.size * (a.paths.len() as u64 - 1))));
+    let wasted = groups.iter().map(|g| g.size * (g.paths.len() as u64 - 1)).sum();
+    DupReport { groups, wasted }
+}
+
+#[tauri::command]
+pub async fn dup_files(mod_path: String) -> Result<DupReport, String> {
+    let dir = check_mod_dir(&mod_path)?;
+    tauri::async_runtime::spawn_blocking(move || dups_impl(&dir)).await.map_err(|e| format!("Error interno: {e}"))
+}
+
 #[allow(dead_code)]
 fn _unused() -> u64 {
     util::now_ms()
@@ -921,6 +1362,55 @@ mod tests {
         fs::write(&p, &buf).unwrap();
         let out = reencode(&p, 0.0).expect("debe recodificar");
         assert!(out.len() < buf.len(), "{} vs {}", out.len(), buf.len());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn replace_and_sprites_and_songs() {
+        let d = tmp("more");
+        fs::create_dir_all(d.join("scripts")).unwrap();
+        fs::write(d.join("scripts/a.lua"), "makeLuaSprite('x', 'OldBG', 0, 0)\nprecacheImage('oldbg')\n").unwrap();
+        let r = replace_impl(&d, "oldbg", "newBG", false, false, None);
+        assert_eq!(r.total, 2);
+        let r = replace_impl(&d, "OldBG", "newBG", true, true, None);
+        assert_eq!(r.total, 1);
+        assert!(fs::read_to_string(d.join("scripts/a.lua")).unwrap().contains("'newBG'"));
+
+        // Spritesheet: PNG 10x10, un frame se sale.
+        fs::create_dir_all(d.join("images/characters")).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&10u32.to_be_bytes());
+        png.extend_from_slice(&10u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        fs::write(d.join("images/characters/hex.png"), &png).unwrap();
+        fs::write(d.join("images/characters/hex.xml"), r#"<?xml version="1.0"?><TextureAtlas imagePath="hex.png"><SubTexture name="hex idle0000" x="0" y="0" width="8" height="8"/><SubTexture name="hex idle0001" x="5" y="5" width="20" height="8"/></TextureAtlas>"#).unwrap();
+        fs::create_dir_all(d.join("characters")).unwrap();
+        fs::write(d.join("characters/hex.json"), r#"{"image":"characters/hex","animations":[{"anim":"idle","name":"hex idle"},{"anim":"singLEFT","name":"hex left"}]}"#).unwrap();
+        let (n, it) = sprites_impl(&d);
+        assert_eq!(n, 1);
+        assert!(it.iter().any(|i| i.text.contains("se salen")));
+        assert!(it.iter().any(|i| i.text.contains("singLEFT")));
+        assert!(!it.iter().any(|i| i.text.contains("«idle»")));
+
+        // Canciones
+        fs::create_dir_all(d.join("data/Hex Song")).unwrap();
+        fs::write(d.join("data/Hex Song/hex-song-hard.json"), r#"{"song":{"song":"Hex Song","needsVoices":true}}"#).unwrap();
+        fs::create_dir_all(d.join("songs/hex-song")).unwrap();
+        fs::write(d.join("songs/hex-song/Inst.ogg"), b"x").unwrap();
+        fs::create_dir_all(d.join("weeks")).unwrap();
+        fs::write(d.join("weeks/w.json"), r#"{"songs":[["Hex Song","hex",[0,0,0]],["Falta","hex",[0,0,0]]]}"#).unwrap();
+        let (n, it) = songs_impl(&d);
+        assert_eq!(n, 1);
+        assert!(it.iter().any(|i| i.text.contains("voces")));
+        assert!(it.iter().any(|i| i.text.contains("«Falta»")));
+        assert!(!it.iter().any(|i| i.text.contains("Inst.ogg")));
+
+        // Repetidos
+        fs::write(d.join("images/a.png"), vec![7u8; 4000]).unwrap();
+        fs::write(d.join("images/b.png"), vec![7u8; 4000]).unwrap();
+        let r = dups_impl(&d);
+        assert_eq!(r.groups.len(), 1);
+        assert_eq!(r.wasted, 4000);
         let _ = fs::remove_dir_all(&d);
     }
 }

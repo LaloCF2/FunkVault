@@ -127,9 +127,7 @@
     position: fixed;
     inset: 0;
     z-index: 30;
-    background: rgba(4, 2, 10, 0.6);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
+    background: rgba(4, 2, 10, 0.68);
     border-radius: 0;
     opacity: var(--fade);
   }

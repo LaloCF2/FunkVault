@@ -187,7 +187,7 @@
     const id = hunt?.culprit;
     if (!id) return;
     const m = modsById[id];
-    const path = `${engine.path}/${m?.in_disabled ? "disabled-" + folder : folder}/${id}`;
+    const path = `${engine.path}/${m?.in_disabled ? safApi.offDir(engine.path, folder) : folder}/${id}`;
     repairBusy = true;
     try {
       repair = await api.checkMod(path, fix, `${dirs().backups}/Arreglos/${id.replace(/[\\/:*?"<>|]/g, "_")}`);

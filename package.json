@@ -1,6 +1,6 @@
 {
   "name": "funkvault",
-  "version": "0.7.0",
+  "version": "0.6.0",
   "description": "FunkVault: gestor de mods de FNF para Android",
   "type": "module",
   "private": true,

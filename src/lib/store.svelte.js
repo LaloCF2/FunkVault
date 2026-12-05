@@ -1,7 +1,7 @@
 // Estado compartido de la app (Svelte 5).
-import { api, load, save, log, errorText, engineStyle } from "./api.js";
+import { api, load, save, log, errorText, engineStyle, isTauri } from "./api.js";
 import * as saf from "./saf.js";
-import { rgba, shiftHue } from "./look.js";
+import { rgba, shiftHue, normLook } from "./look.js";
 
 export const SETTINGS_DEFAULTS = {
   // Instalación
@@ -196,7 +196,26 @@ export async function scan(silent = true) {
   app.scanning = true;
   try {
     const list = await api.scanEngines(app.root, app.extraPaths);
+    // FNF oficial: si Android ni siquiera deja ver su carpeta pero el juego está instalado
+    // (comparte su "Data Folder"), igual se agrega para poder darle acceso.
+    if (isTauri && !list.some((e) => e.pkg === "me.funkin.fnf")) {
+      const st = await saf.status("me.funkin.fnf").catch(() => null);
+      if (st?.provider || st?.granted) {
+        const path = `${app.root}/Android/data/me.funkin.fnf/files`;
+        list.push({
+          id: "me.funkin.fnf",
+          name: "Friday Night Funkin' (V-Slice)",
+          kind: "vslice",
+          path,
+          known: true,
+          folders: [{ name: "mods", path: `${path}/mods`, exists: true, enabled: 0, disabled: 0 }],
+          locked: true,
+          pkg: "me.funkin.fnf",
+        });
+      }
+    }
     saf.registerEngines(list, app.root);
+    for (const e of list) if (e.locked) saf.setOffChoice(e.path, app.meta[e.path]?.offDir || "");
     // Motores con candado (FNF oficial en Android/data): ¿ya dieron acceso? Entonces contamos sus mods.
     await Promise.all(
       list
@@ -317,6 +336,14 @@ export function setEngineLook(engine, look) {
   save("engineMeta", app.meta);
 }
 
+/** A qué carpeta van los mods apagados del FNF oficial ("" = detectar sola). */
+export function setEngineOffDir(engine, name) {
+  const m = app.meta[engine.path] || {};
+  app.meta[engine.path] = { ...m, offDir: name };
+  save("engineMeta", app.meta);
+  saf.setOffChoice(engine.path, name);
+}
+
 /** Versión de la base escrita a mano (si la app no la dice bien). */
 export function setEngineBase(engine, base) {
   const m = app.meta[engine.path] || {};
@@ -375,7 +402,8 @@ export function engineInfo(engine) {
   const baseStyle = engineStyle[engine.kind] || engineStyle.other;
   const v = engineVersions(engine, linked, m, baseStyle);
   const look = m.look || null;
-  const style = look?.color ? { ...baseStyle, color: look.color, glow: rgba(look.color, 0.38) } : baseStyle;
+  const main = look ? normLook(look).colors[0] : "";
+  const style = main ? { ...baseStyle, color: main, glow: rgba(main, 0.38) } : baseStyle;
   return {
     style,
     baseColor: baseStyle.color,

@@ -28,7 +28,9 @@
     {#if info.icon && (look.bg === "aurora" || look.bg === "glass" || look.bg === "icon")}
       <img class="backdrop" src={info.icon} alt="" decoding="async" />
     {/if}
-    {#if look.bg === "mesh"}<i class="blob b1"></i><i class="blob b2"></i><i class="blob b3"></i>{/if}
+    {#if look.bg === "mesh"}
+      {#each lv.pal as col, n}<i class="blob b{n + 1}" style="background:{col}"></i>{/each}
+    {/if}
     <div class="shade"></div>
   </div>
 
@@ -107,20 +109,21 @@
     inset: 0;
     background:
       radial-gradient(120% 90% at 0% 0%, var(--ca), transparent 60%),
+      radial-gradient(90% 80% at 100% 100%, var(--c3a), transparent 65%),
       linear-gradient(180deg, transparent, rgba(7, 6, 13, 0.6));
   }
 
   /* ---------- Fondos ---------- */
   .bg-gradient .shade {
     background:
-      linear-gradient(var(--ang), var(--ca), var(--c2a)),
+      linear-gradient(var(--ang), var(--grad)),
       linear-gradient(180deg, transparent 40%, rgba(7, 6, 13, 0.45));
   }
 
   .bg-solid {
     background:
-      linear-gradient(var(--solid), var(--solid)) padding-box,
-      linear-gradient(140deg, var(--c), var(--c)) border-box;
+      linear-gradient(var(--ang), var(--bands)) padding-box,
+      linear-gradient(140deg, var(--bar)) border-box;
   }
 
   .bg-solid .shade {
@@ -143,7 +146,8 @@
   .bg-glass .shade {
     background:
       linear-gradient(115deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.02) 32%, transparent 33%),
-      radial-gradient(90% 80% at 100% 100%, var(--ca), transparent 70%);
+      radial-gradient(90% 80% at 100% 100%, var(--ca), transparent 70%),
+      radial-gradient(70% 70% at 0% 100%, var(--c2a), transparent 70%);
   }
 
   .bg-mesh .shade {
@@ -161,23 +165,34 @@
   }
 
   .b1 {
-    background: var(--c);
     left: -20%;
     top: -40%;
   }
 
   .b2 {
-    background: var(--c2);
     right: -25%;
     top: 10%;
     animation-delay: -5s;
   }
 
   .b3 {
-    background: color-mix(in srgb, var(--c) 50%, var(--c2));
     left: 20%;
     bottom: -60%;
     animation-delay: -9s;
+  }
+
+  .b4 {
+    right: 5%;
+    top: -55%;
+    width: 50%;
+    animation-delay: -3s;
+  }
+
+  .b5 {
+    left: -15%;
+    bottom: -45%;
+    width: 50%;
+    animation-delay: -11s;
   }
 
   @keyframes drift {
@@ -189,7 +204,7 @@
   .bg-neon {
     background:
       linear-gradient(#07060c, #07060c) padding-box,
-      linear-gradient(var(--c), var(--c)) border-box;
+      linear-gradient(var(--ang, 135deg), var(--ring)) border-box;
     border-width: 1.5px;
     box-shadow:
       0 0 calc(8px + var(--k) * 22px) var(--g),
@@ -215,7 +230,7 @@
 
   .bg-stripes .shade {
     background:
-      repeating-linear-gradient(var(--ang), var(--ca) 0 14px, transparent 14px 28px, var(--c2a) 28px 42px, transparent 42px 56px),
+      repeating-linear-gradient(var(--ang), var(--stripes)),
       linear-gradient(180deg, rgba(7, 6, 13, 0.35), rgba(7, 6, 13, 0.75));
   }
 
@@ -229,7 +244,10 @@
   }
 
   .bg-icon .shade {
-    background: linear-gradient(90deg, rgba(7, 6, 13, 0.88), rgba(7, 6, 13, 0.45) 70%, rgba(7, 6, 13, 0.2));
+    background:
+      linear-gradient(90deg, rgba(7, 6, 13, 0.88), rgba(7, 6, 13, 0.45) 70%, rgba(7, 6, 13, 0.2)),
+      linear-gradient(var(--ang, 135deg), var(--grad));
+    mix-blend-mode: normal;
   }
 
   .ink-dark {
@@ -379,7 +397,7 @@
     display: block;
     height: 100%;
     border-radius: 9px;
-    background: linear-gradient(90deg, var(--c), var(--c2, #fff));
+    background: linear-gradient(90deg, var(--bar));
     box-shadow: 0 0 12px var(--g);
     transition: width 0.8s var(--ease);
   }

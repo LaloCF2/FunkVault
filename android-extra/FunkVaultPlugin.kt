@@ -737,8 +737,8 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
         try {
             val a = saf(invoke)
             val r = JSObject()
-            val t = Saf.tree(activity, a.pkg!!)
-            r.put("granted", t != null)
+            r.put("granted", Saf.granted(activity, a.pkg!!))
+            r.put("provider", Saf.providerAuthority(activity, a.pkg!!) != null)
             r.put("sdk", Build.VERSION.SDK_INT)
             invoke.resolve(r)
         } catch (e: Exception) {
@@ -758,7 +758,7 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             )
-            if (Build.VERSION.SDK_INT >= 26) i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Saf.initialUri(a.pkg!!))
+            if (Build.VERSION.SDK_INT >= 26) i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Saf.initialUri(activity, a.pkg!!))
             startActivityForResult(invoke, i, "safResult")
         } catch (e: Exception) {
             invoke.reject(e.message ?: "No se pudo abrir el selector de carpetas")
@@ -776,21 +776,23 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(r)
             return
         }
-        if (!Saf.covers(uri, pkg)) {
+        // Primero se toma el permiso (si no, no se puede ver qué trae la carpeta).
+        try {
+            Saf.takePermission(activity, uri)
+        } catch (e: Exception) { }
+        val picked = try { DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { "" }
+        if (!Saf.accepts(activity, uri, pkg)) {
+            Saf.releasePermission(activity, uri)
             r.put("granted", false)
             r.put("reason", "wrong")
-            r.put("picked", try { DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { "" })
+            r.put("picked", picked)
             invoke.resolve(r)
             return
         }
-        try {
-            Saf.takePermission(activity, uri)
-            Saf.remember(activity, pkg, uri)
-            r.put("granted", true)
-        } catch (e: Exception) {
-            r.put("granted", false)
-            r.put("reason", e.message ?: "error")
-        }
+        Saf.remember(activity, pkg, uri)
+        r.put("granted", true)
+        r.put("picked", picked)
+        r.put("authority", uri.authority ?: "")
         invoke.resolve(r)
     }
 

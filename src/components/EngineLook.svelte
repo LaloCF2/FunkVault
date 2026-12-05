@@ -1,24 +1,29 @@
 <script>
-  // Editor de color y fondo de la tarjeta de un motor (con vista previa en vivo).
+  // Editor de colores (hasta 5) y fondo de la tarjeta de un motor, con vista previa en vivo.
+  import { fly } from "svelte/transition";
   import Sheet from "./Sheet.svelte";
   import EngineCard from "./EngineCard.svelte";
   import Icon from "./Icon.svelte";
-  import { engineInfo, setEngineLook, toast } from "../lib/store.svelte.js";
-  import { SWATCHES, BACKGROUNDS, DEFAULT_LOOK, normLook, colorsFromImage, shiftHue } from "../lib/look.js";
+  import { engineInfo, setEngineLook, toast, motion } from "../lib/store.svelte.js";
+  import { SWATCHES, BACKGROUNDS, DEFAULT_LOOK, MAX_COLORS, normLook, colorsFromImage, shiftHue } from "../lib/look.js";
   import { haptic } from "../lib/haptics.js";
 
   let { engine = null, open = false, onClose } = $props();
 
-  let draft = $state({ ...DEFAULT_LOOK });
+  let draft = $state({ ...DEFAULT_LOOK, colors: [] });
+  let slot = $state(0); // casilla de color que se está editando
   let iconColors = $state([]);
   let info = $derived(engine ? engineInfo(engine) : null);
   let bgInfo = $derived(BACKGROUNDS.find((b) => b.id === draft.bg) || BACKGROUNDS[0]);
-  let shownColor = $derived(draft.color || info?.baseColor || "#b388ff");
+  // Colores que se ven (si no eligió ninguno, el del motor).
+  let shown = $derived(draft.colors.length ? draft.colors : [info?.baseColor || "#b388ff"]);
+  let tileStyle = $derived(`--c:${shown[0]}; --c2:${shown[1] || shiftHue(shown[0], 50)}; --bar:${(shown.length > 1 ? shown : [shown[0], shiftHue(shown[0], 50)]).join(",")}`);
 
   $effect(() => {
     if (open && engine) {
       const i = engineInfo(engine);
       draft = normLook(i.look);
+      slot = 0;
       iconColors = [];
       colorsFromImage(i.icon).then((c) => (iconColors = c));
     }
@@ -29,32 +34,51 @@
     draft.bg = id;
   }
 
+  /** Pone un color en la casilla elegida (si no hay casillas, crea la primera). */
   function setColor(c) {
     haptic();
-    draft.color = c;
+    const list = draft.colors.length ? [...draft.colors] : [];
+    if (!list.length) {
+      list.push(c);
+      slot = 0;
+    } else list[Math.min(slot, list.length - 1)] = c;
+    draft.colors = list;
   }
 
-  function setColor2(c) {
+  function addSlot() {
+    if (draft.colors.length >= MAX_COLORS) return;
     haptic();
-    draft.color2 = c;
+    const list = draft.colors.length ? [...draft.colors] : [shown[0]];
+    const next = iconColors.find((c) => !list.includes(c)) || shiftHue(list[list.length - 1], 55);
+    list.push(next);
+    draft.colors = list;
+    slot = list.length - 1;
   }
 
-  /** Usa los dos colores más fuertes del ícono. */
+  function removeSlot(i) {
+    haptic();
+    draft.colors = draft.colors.filter((_, k) => k !== i);
+    slot = Math.max(0, Math.min(slot, draft.colors.length - 1));
+  }
+
+  /** Usa los colores más fuertes del ícono (hasta 5). */
   function fromIcon() {
     if (!iconColors.length) return;
     haptic("confirm");
-    draft.color = iconColors[0];
-    draft.color2 = iconColors[1] || shiftHue(iconColors[0], 50);
+    draft.colors = iconColors.slice(0, MAX_COLORS);
+    slot = 0;
   }
 
   function reset() {
     haptic();
-    draft = { ...DEFAULT_LOOK };
+    draft = { ...DEFAULT_LOOK, colors: [] };
+    slot = 0;
   }
 
   function saveLook() {
-    const same = JSON.stringify(normLook(draft)) === JSON.stringify(normLook(null));
-    setEngineLook(engine, same ? null : { ...draft });
+    const n = normLook(draft);
+    const isDefault = !n.colors.length && n.bg === DEFAULT_LOOK.bg && n.intensity === DEFAULT_LOOK.intensity && n.angle === DEFAULT_LOOK.angle;
+    setEngineLook(engine, isDefault ? null : { bg: n.bg, colors: n.colors, intensity: n.intensity, angle: n.angle });
     haptic("confirm");
     toast("Tarjeta personalizada");
     onClose?.();
@@ -70,7 +94,7 @@
     <p class="label">Fondo</p>
     <div class="bgs">
       {#each BACKGROUNDS as b (b.id)}
-        <button class="bg-tile t-{b.id}" class:on={draft.bg === b.id} style="--c:{shownColor}; --c2:{draft.color2 || shiftHue(shownColor, 50)}" onclick={() => setBg(b.id)}>
+        <button class="bg-tile t-{b.id}" class:on={draft.bg === b.id} style={tileStyle} onclick={() => setBg(b.id)}>
           <span class="sw"></span>
           <b>{b.label}</b>
         </button>
@@ -78,17 +102,37 @@
     </div>
     <p class="hint">{bgInfo.hint}</p>
 
-    <p class="label">Color</p>
+    <p class="label">Colores <small>{draft.colors.length || 1} de {MAX_COLORS}</small></p>
+    <div class="slots">
+      {#if !draft.colors.length}
+        <span class="slot on auto" style="--s:{shown[0]}"><small>Original</small></span>
+      {/if}
+      {#each draft.colors as c, i (i)}
+        <span class="slot-wrap" in:fly={{ y: 8, duration: motion(180) }}>
+          <button class="slot" class:on={slot === i} style="--s:{c}" onclick={() => { haptic(); slot = i; }} aria-label="Color {i + 1}">
+            <i>{i + 1}</i>
+          </button>
+          {#if draft.colors.length > 1}
+            <button class="slot-x" onclick={() => removeSlot(i)} aria-label="Quitar color {i + 1}"><Icon name="close" size={11} stroke={3} /></button>
+          {/if}
+        </span>
+      {/each}
+      {#if draft.colors.length < MAX_COLORS}
+        <button class="slot add" onclick={addSlot} aria-label="Agregar color"><Icon name="plus" size={18} stroke={2.6} /></button>
+      {/if}
+    </div>
+    <p class="hint">{draft.colors.length ? `Toca un color de abajo para cambiar el ${slot + 1}.` : "Toca un color de abajo o + para agregar hasta 5."}</p>
+
     <div class="colors">
-      <button class="sw-btn auto" class:on={!draft.color} style="--s:{info.baseColor}" onclick={() => setColor("")} aria-label="Color original">
+      <button class="sw-btn auto" class:on={!draft.colors.length} style="--s:{info.baseColor}" onclick={reset} aria-label="Colores originales">
         <Icon name="undo" size={14} stroke={2.6} />
       </button>
       {#each SWATCHES as c}
-        <button class="sw-btn" class:on={draft.color === c} style="--s:{c}" onclick={() => setColor(c)} aria-label={c}></button>
+        <button class="sw-btn" class:on={draft.colors[slot] === c} style="--s:{c}" onclick={() => setColor(c)} aria-label={c}></button>
       {/each}
-      <label class="sw-btn custom" style="--s:{shownColor}" aria-label="Color propio">
+      <label class="sw-btn custom" aria-label="Color propio">
         <Icon name="palette" size={15} />
-        <input type="color" value={shownColor} oninput={(e) => (draft.color = e.currentTarget.value)} />
+        <input type="color" value={draft.colors[slot] || shown[0]} oninput={(e) => setColor(e.currentTarget.value)} />
       </label>
     </div>
 
@@ -97,7 +141,7 @@
         <img src={info.icon} alt="" />
         <span class="ic-cols">
           {#each iconColors as c}
-            <button class="sw-btn small" class:on={draft.color === c} style="--s:{c}" onclick={() => setColor(c)} aria-label={c}></button>
+            <button class="sw-btn small" class:on={draft.colors[slot] === c} style="--s:{c}" onclick={() => setColor(c)} aria-label={c}></button>
           {:else}
             <small>Leyendo colores del ícono…</small>
           {/each}
@@ -106,28 +150,12 @@
       </div>
     {/if}
 
-    {#if bgInfo.two}
-      <p class="label">Segundo color</p>
-      <div class="colors">
-        <button class="sw-btn auto" class:on={!draft.color2} style="--s:{shiftHue(shownColor, 50)}" onclick={() => setColor2("")} aria-label="Automático">
-          <Icon name="sparkle" size={13} stroke={2.4} />
-        </button>
-        {#each [...iconColors, ...SWATCHES.slice(0, 8)] as c}
-          <button class="sw-btn" class:on={draft.color2 === c} style="--s:{c}" onclick={() => setColor2(c)} aria-label={c}></button>
-        {/each}
-        <label class="sw-btn custom" style="--s:{draft.color2 || shiftHue(shownColor, 50)}" aria-label="Segundo color propio">
-          <Icon name="palette" size={15} />
-          <input type="color" value={draft.color2 || shiftHue(shownColor, 50)} oninput={(e) => (draft.color2 = e.currentTarget.value)} />
-        </label>
-      </div>
-    {/if}
-
     <p class="label">Intensidad <small>{draft.intensity}%</small></p>
-    <input class="range" type="range" min="0" max="100" step="5" bind:value={draft.intensity} style="--c:{shownColor}" />
+    <input class="range" type="range" min="0" max="100" step="5" bind:value={draft.intensity} style="--c:{shown[0]}" />
 
     {#if bgInfo.angle}
       <p class="label">Dirección <small>{draft.angle}°</small></p>
-      <input class="range" type="range" min="0" max="360" step="15" bind:value={draft.angle} style="--c:{shownColor}" />
+      <input class="range" type="range" min="0" max="360" step="15" bind:value={draft.angle} style="--c:{shown[0]}" />
     {/if}
 
     <div class="row">
@@ -207,7 +235,7 @@
     background: radial-gradient(120% 120% at 0% 0%, var(--c), transparent 60%), #120f1c;
   }
   .t-gradient .sw {
-    background: linear-gradient(135deg, var(--c), var(--c2));
+    background: linear-gradient(135deg, var(--bar));
   }
   .t-solid .sw {
     background: var(--c);
@@ -231,6 +259,67 @@
   }
   .t-icon .sw {
     background: linear-gradient(90deg, #07060c, transparent), conic-gradient(from 90deg, var(--c), var(--c2), var(--c));
+  }
+
+  .slots {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+  }
+
+  .slot-wrap {
+    position: relative;
+  }
+
+  .slot {
+    width: 46px;
+    height: 46px;
+    border-radius: 15px;
+    background: var(--s);
+    display: grid;
+    place-items: center;
+    border: 2px solid rgba(255, 255, 255, 0.1);
+    transition: transform 0.2s var(--spring), box-shadow 0.2s;
+  }
+
+  .slot i {
+    font-style: normal;
+    font-weight: 900;
+    font-size: 0.78rem;
+    color: rgba(0, 0, 0, 0.55);
+  }
+
+  .slot.on {
+    transform: translateY(-2px) scale(1.06);
+    box-shadow: 0 0 0 2px #08070e, 0 0 0 4px var(--s), 0 8px 20px color-mix(in srgb, var(--s) 45%, transparent);
+  }
+
+  .slot.auto {
+    width: auto;
+    padding: 0 12px;
+    color: #0b0912;
+    font-weight: 800;
+  }
+
+  .slot.add {
+    background: var(--card-strong);
+    border: 2px dashed rgba(255, 255, 255, 0.2);
+    color: var(--muted);
+  }
+
+  .slot-x {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text);
   }
 
   .colors {

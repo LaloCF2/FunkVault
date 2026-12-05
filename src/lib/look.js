@@ -6,22 +6,28 @@ export const SWATCHES = [
   "#facc15", "#ff9f43", "#ff6b7a", "#f9393f", "#ff5fb0", "#e2e8f0",
 ];
 
-/** Tipos de fondo. `two` = usa un segundo color, `angle` = se puede girar. */
+/** Tipos de fondo. `angle` = se puede girar. Todos usan de 1 a 5 colores. */
 export const BACKGROUNDS = [
-  { id: "aurora", label: "Aurora", hint: "El de siempre: brillo y el ícono difuminado" },
-  { id: "gradient", label: "Degradado", hint: "Dos colores", two: true, angle: true },
-  { id: "solid", label: "Sólido", hint: "Un solo color" },
+  { id: "aurora", label: "Aurora", hint: "Brillos de tus colores y el ícono difuminado" },
+  { id: "gradient", label: "Degradado", hint: "Tus colores uno tras otro", angle: true },
+  { id: "solid", label: "Sólido", hint: "Un color, o franjas si pones varios", angle: true },
   { id: "glass", label: "Cristal", hint: "Transparente con brillo" },
-  { id: "mesh", label: "Malla", hint: "Manchas de color suaves", two: true },
+  { id: "mesh", label: "Malla", hint: "Manchas suaves de cada color" },
   { id: "neon", label: "Neón", hint: "Oscuro con borde que brilla" },
-  { id: "stripes", label: "Rayas", hint: "Patrón diagonal", two: true, angle: true },
-  { id: "icon", label: "Ícono", hint: "El ícono del juego de fondo" },
+  { id: "stripes", label: "Rayas", hint: "Patrón diagonal con tus colores", angle: true },
+  { id: "icon", label: "Ícono", hint: "El ícono del juego de fondo, pintado con tus colores" },
 ];
 
-export const DEFAULT_LOOK = { bg: "aurora", color: "", color2: "", intensity: 60, angle: 135 };
+export const MAX_COLORS = 5;
 
+export const DEFAULT_LOOK = { bg: "aurora", colors: [], intensity: 60, angle: 135 };
+
+/** Acepta el formato viejo (color/color2) y deja máximo 5 colores válidos. */
 export function normLook(l) {
-  return { ...DEFAULT_LOOK, ...(l || {}) };
+  const x = { ...DEFAULT_LOOK, ...(l || {}) };
+  let colors = Array.isArray(x.colors) && x.colors.length ? x.colors : [x.color, x.color2];
+  colors = colors.filter((c) => /^#[0-9a-f]{6}$/i.test(String(c || ""))).slice(0, MAX_COLORS);
+  return { bg: x.bg, colors, intensity: x.intensity, angle: x.angle };
 }
 
 export function hexToRgb(hex) {
@@ -136,22 +142,36 @@ export function colorsFromImage(src) {
  */
 export function lookVars(look, base) {
   const l = normLook(look);
-  const c = l.color || base;
-  const c2 = l.color2 || shiftHue(c, 50);
+  const list = l.colors.length ? l.colors : [base];
+  const c = list[0];
+  // Con un solo color, el segundo sale solo (el mismo girado en el círculo de color).
+  const pal = list.length > 1 ? list : [c, shiftHue(c, 50)];
   const k = Math.max(0, Math.min(100, Number(l.intensity) || 0)) / 100;
+  const a = 0.15 + k * 0.55;
+  const n = pal.length;
+  const grad = pal.map((x) => rgba(x, a)).join(",");
+  const solidA = 0.18 + k * 0.82;
+  const bands = list.length > 1 ? list.map((x, i) => `${rgba(x, solidA)} ${(i / list.length) * 100}% ${((i + 1) / list.length) * 100}%`).join(",") : `${rgba(c, solidA)},${rgba(c, solidA)}`;
+  const stripes = pal.map((x, i) => `${rgba(x, a)} ${i * 28}px ${i * 28 + 14}px, transparent ${i * 28 + 14}px ${(i + 1) * 28}px`).join(",");
   return {
     c,
-    c2,
+    c2: pal[1],
+    pal,
     vars: [
       `--c:${c}`,
-      `--c2:${c2}`,
+      `--c2:${pal[1]}`,
       `--g:${rgba(c, 0.38)}`,
       `--k:${k.toFixed(2)}`,
       `--ang:${Number(l.angle) || 135}deg`,
-      `--ca:${rgba(c, 0.15 + k * 0.55)}`,
-      `--c2a:${rgba(c2, 0.12 + k * 0.5)}`,
-      `--solid:${rgba(c, 0.18 + k * 0.82)}`,
+      `--ca:${rgba(c, a)}`,
+      `--c2a:${rgba(pal[1], 0.12 + k * 0.5)}`,
+      `--c3a:${rgba(pal[n - 1], 0.12 + k * 0.45)}`,
+      `--grad:${grad}`,
+      `--bands:${bands}`,
+      `--stripes:${stripes}`,
+      `--bar:${pal.join(",")}`,
+      `--ring:${[...pal, pal[0]].join(",")}`,
     ].join(";"),
-    ink: l.bg === "solid" && k > 0.75 && isLight(c) ? "dark" : "light",
+    ink: l.bg === "solid" && k > 0.75 && list.length === 1 && isLight(c) ? "dark" : "light",
   };
 }

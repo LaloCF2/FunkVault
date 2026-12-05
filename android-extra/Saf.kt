@@ -7,15 +7,20 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.util.Base64
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
 
 /**
- * Acceso a Android/data/<paquete> con el selector de carpetas del sistema (SAF),
- * igual que lo hacen los gestores de archivos. Android 11+ no deja leer esas carpetas
- * directo, ni con "acceso a todos los archivos".
+ * Acceso a la carpeta de un juego (FNF oficial) con el selector de carpetas del sistema.
  *
- * Las rutas que recibe ("rel") son relativas a la carpeta del paquete, por ejemplo
- * "files/mods/MiMod/_polymod_meta.json".
+ * Sirve de dos formas:
+ *  1. El "Data Folder" que publica el propio juego (su DocumentsProvider). Es lo que sale
+ *     en el menú ≡ del selector como «FNF · Data Folder». Es la forma que jala en Android 13/14+.
+ *  2. Android/data/<paquete> del almacenamiento (Android 11/12, si el sistema lo deja).
+ *
+ * Las rutas ("rel") siempre son relativas a la carpeta del paquete, por ejemplo
+ * "files/mods/MiMod/_polymod_meta.json". Si el Data Folder del juego ya empieza en "files",
+ * se quita ese "files/" solito.
  */
 object Saf {
     const val AUTH = "com.android.externalstorage.documents"
@@ -23,30 +28,114 @@ object Saf {
 
     fun baseId(pkg: String) = "primary:Android/data/$pkg"
 
-    fun initialUri(pkg: String): Uri = DocumentsContract.buildDocumentUri(AUTH, baseId(pkg))
+    // ---------- Proveedor del juego ----------
 
-    /** Árbol con permiso que cubre la carpeta del paquete (el exacto o uno más arriba). */
-    fun tree(ctx: Context, pkg: String): Uri? {
-        val want = baseId(pkg)
-        val perms = ctx.contentResolver.persistedUriPermissions
-        val saved = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(pkg, null)
-        val candidates = perms.filter { it.isReadPermission && it.isWritePermission }.map { it.uri }
-        saved?.let { s -> candidates.firstOrNull { it.toString() == s }?.let { return it } }
-        return candidates.firstOrNull { u ->
-            val id = try { DocumentsContract.getTreeDocumentId(u) } catch (e: Exception) { return@firstOrNull false }
-            u.authority == AUTH && (id == want || want.startsWith("$id/") || id == "primary:")
+    /** Autoridad del DocumentsProvider que trae el juego (null si no trae). */
+    fun providerAuthority(ctx: Context, pkg: String): String? {
+        try {
+            val list = ctx.packageManager.queryIntentContentProviders(Intent(DocumentsContract.PROVIDER_INTERFACE), 0)
+            list.firstOrNull { it.providerInfo?.packageName == pkg }?.providerInfo?.authority?.let {
+                return it.split(';').first()
+            }
+        } catch (e: Exception) { }
+        return null
+    }
+
+    private fun rootDocId(ctx: Context, auth: String): String? = try {
+        ctx.contentResolver.query(
+            DocumentsContract.buildRootsUri(auth),
+            arrayOf(DocumentsContract.Root.COLUMN_DOCUMENT_ID),
+            null, null, null
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Dónde se abre el selector: en el Data Folder del juego si lo trae; si no, en Android/data/<paquete>. */
+    fun initialUri(ctx: Context, pkg: String): Uri {
+        providerAuthority(ctx, pkg)?.let { auth ->
+            rootDocId(ctx, auth)?.let { return DocumentsContract.buildDocumentUri(auth, it) }
         }
+        return DocumentsContract.buildDocumentUri(AUTH, baseId(pkg))
     }
 
-    fun remember(ctx: Context, pkg: String, uri: Uri) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(pkg, uri.toString()).apply()
-    }
+    // ---------- Árbol con permiso ----------
 
-    /** ¿El árbol elegido sirve para este paquete? */
-    fun covers(uri: Uri, pkg: String): Boolean {
+    private class Tree(val uri: Uri, val ext: Boolean, val rootId: String, var strip: Boolean)
+
+    private val trees = HashMap<String, Tree>()
+    /** "$pkg|ruta" → id del documento (para no recorrer carpetas a cada rato). */
+    private val ids = HashMap<String, String>()
+
+    private fun coversExternal(uri: Uri, pkg: String): Boolean {
         val id = try { DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { return false }
         val want = baseId(pkg)
         return uri.authority == AUTH && (id == want || want.startsWith("$id/") || id == "primary:")
+    }
+
+    private fun persisted(ctx: Context): List<Uri> =
+        ctx.contentResolver.persistedUriPermissions.filter { it.isReadPermission && it.isWritePermission }.map { it.uri }
+
+    private fun treeUri(ctx: Context, pkg: String): Uri? {
+        val perms = persisted(ctx)
+        val saved = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(pkg, null)
+        saved?.let { s -> perms.firstOrNull { it.toString() == s }?.let { return it } }
+        val auth = providerAuthority(ctx, pkg)
+        return perms.firstOrNull { u -> (auth != null && u.authority == auth) || coversExternal(u, pkg) }
+    }
+
+    @Synchronized
+    private fun tree(ctx: Context, pkg: String): Tree? {
+        val uri = treeUri(ctx, pkg) ?: run {
+            trees.remove(pkg)
+            return null
+        }
+        trees[pkg]?.let { if (it.uri == uri) return it }
+        val ext = coversExternal(uri, pkg)
+        val rootId = DocumentsContract.getTreeDocumentId(uri)
+        val t = Tree(uri, ext, rootId, false)
+        if (!ext) {
+            // ¿El Data Folder empieza en la carpeta del paquete (trae "files") o ya en "files" (trae "mods")?
+            val names = childNames(ctx, uri, rootId)
+            t.strip = !names.any { it.equals("files", true) }
+        }
+        trees[pkg] = t
+        ids.keys.removeAll { it.startsWith("$pkg|") }
+        return t
+    }
+
+    private fun childNames(ctx: Context, tree: Uri, docId: String): List<String> = try {
+        val out = ArrayList<String>()
+        ctx.contentResolver.query(
+            DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId),
+            arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null
+        )?.use { c -> while (c.moveToNext()) out.add(c.getString(0) ?: "") }
+        out
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    fun granted(ctx: Context, pkg: String) = tree(ctx, pkg) != null
+
+    fun remember(ctx: Context, pkg: String, uri: Uri) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(pkg, uri.toString()).apply()
+        synchronized(this) {
+            trees.remove(pkg)
+            ids.keys.removeAll { it.startsWith("$pkg|") }
+        }
+    }
+
+    /**
+     * ¿La carpeta que eligió sirve para este juego?
+     * Sí si es Android/data/<paquete>, el Data Folder del juego, o cualquier carpeta que traiga mods/ o files/mods.
+     */
+    fun accepts(ctx: Context, uri: Uri, pkg: String): Boolean {
+        if (coversExternal(uri, pkg)) return true
+        val auth = uri.authority ?: return false
+        if (auth == providerAuthority(ctx, pkg) || auth.contains(pkg)) return true
+        val rootId = try { DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { return false }
+        val names = childNames(ctx, uri, rootId)
+        return names.any { it.equals("mods", true) || it.equals("files", true) }
     }
 
     fun takePermission(ctx: Context, uri: Uri) {
@@ -56,19 +145,89 @@ object Saf {
         )
     }
 
-    private fun clean(rel: String) = rel.trim().trim('/').replace(Regex("/+"), "/")
-
-    fun docId(pkg: String, rel: String): String {
-        val r = clean(rel)
-        if (r.split('/').any { it == ".." }) throw Exception("Ruta no válida")
-        return if (r.isEmpty()) baseId(pkg) else baseId(pkg) + "/" + r
+    fun releasePermission(ctx: Context, uri: Uri) {
+        try {
+            ctx.contentResolver.releasePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (e: Exception) { }
     }
 
-    private fun need(ctx: Context, pkg: String): Uri =
+    // ---------- Rutas ----------
+
+    private fun clean(rel: String): String {
+        val r = rel.trim().trim('/').replace(Regex("/+"), "/")
+        if (r.split('/').any { it == ".." }) throw Exception("Ruta no válida")
+        return r
+    }
+
+    private fun need(ctx: Context, pkg: String): Tree =
         tree(ctx, pkg) ?: throw Exception("Falta dar acceso a la carpeta de $pkg")
 
-    fun docUri(ctx: Context, pkg: String, rel: String): Uri =
-        DocumentsContract.buildDocumentUriUsingTree(need(ctx, pkg), docId(pkg, rel))
+    /** Ruta dentro del árbol (quitando "files/" si el Data Folder ya empieza ahí). */
+    private fun mapped(t: Tree, rel: String): String {
+        val r = clean(rel)
+        if (t.ext || !t.strip) return r
+        return when {
+            r == "files" -> ""
+            r.startsWith("files/") -> r.substring(6)
+            else -> r
+        }
+    }
+
+    /** Id del documento de una ruta (null si no existe). */
+    private fun resolve(ctx: Context, pkg: String, rel: String): String? {
+        val t = need(ctx, pkg)
+        if (t.ext) {
+            val r = clean(rel)
+            return if (r.isEmpty()) baseId(pkg) else baseId(pkg) + "/" + r
+        }
+        val m = mapped(t, rel)
+        if (m.isEmpty()) return t.rootId
+        synchronized(this) { ids["$pkg|$m"]?.let { return it } }
+        var cur = t.rootId
+        var acc = ""
+        for (seg in m.split('/')) {
+            acc = if (acc.isEmpty()) seg else "$acc/$seg"
+            val hit = synchronized(this) { ids["$pkg|$acc"] }
+            if (hit != null) {
+                cur = hit
+                continue
+            }
+            var found: String? = null
+            var foundCi: String? = null
+            try {
+                ctx.contentResolver.query(
+                    DocumentsContract.buildChildDocumentsUriUsingTree(t.uri, cur),
+                    arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME), null, null, null
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0) ?: continue
+                        val name = c.getString(1) ?: continue
+                        val parent = acc.substringBeforeLast('/', "")
+                        synchronized(this) { ids["$pkg|" + (if (parent.isEmpty()) name else "$parent/$name")] = id }
+                        if (name == seg) found = id
+                        else if (foundCi == null && name.equals(seg, true)) foundCi = id
+                    }
+                }
+            } catch (e: Exception) {
+                return null
+            }
+            cur = found ?: foundCi ?: return null
+        }
+        return cur
+    }
+
+    private fun forget(pkg: String) {
+        synchronized(this) { ids.keys.removeAll { it.startsWith("$pkg|") } }
+    }
+
+    fun docUri(ctx: Context, pkg: String, rel: String): Uri {
+        val t = need(ctx, pkg)
+        val id = resolve(ctx, pkg, rel) ?: throw FileNotFoundException(rel)
+        return DocumentsContract.buildDocumentUriUsingTree(t.uri, id)
+    }
 
     class Item(val name: String, val dir: Boolean, val size: Long, val modified: Long)
 
@@ -101,14 +260,19 @@ object Saf {
     /** Hijos de una carpeta (null si no existe). */
     fun list(ctx: Context, pkg: String, rel: String): List<Item>? {
         val t = need(ctx, pkg)
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(t, docId(pkg, rel))
+        val id = resolve(ctx, pkg, rel) ?: return null
+        val base = mapped(t, rel)
         return try {
             val out = ArrayList<Item>()
-            ctx.contentResolver.query(children, COLS, null, null, null)?.use { c ->
+            ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(t.uri, id), COLS, null, null, null)?.use { c ->
                 while (c.moveToNext()) {
+                    val name = c.getString(1) ?: ""
+                    if (!t.ext) c.getString(0)?.let { cid ->
+                        synchronized(this) { ids["$pkg|" + (if (base.isEmpty()) name else "$base/$name")] = cid }
+                    }
                     out.add(
                         Item(
-                            c.getString(1) ?: "",
+                            name,
                             c.getString(2) == Document.MIME_TYPE_DIR,
                             if (c.isNull(3)) 0 else c.getLong(3),
                             if (c.isNull(4)) 0 else c.getLong(4),
@@ -125,16 +289,26 @@ object Saf {
     private fun parentOf(rel: String): String = clean(rel).substringBeforeLast('/', "")
     private fun nameOf(rel: String): String = clean(rel).substringAfterLast('/')
 
+    private fun remember(pkg: String, t: Tree, rel: String, uri: Uri?) {
+        if (t.ext || uri == null) return
+        try {
+            val id = DocumentsContract.getDocumentId(uri)
+            synchronized(this) { ids["$pkg|" + mapped(t, rel)] = id }
+        } catch (e: Exception) { }
+    }
+
     /** Crea la carpeta (y las de arriba que falten). */
     fun mkdirs(ctx: Context, pkg: String, rel: String) {
+        val t = need(ctx, pkg)
         val parts = clean(rel).split('/').filter { it.isNotEmpty() }
         var cur = ""
         for (p in parts) {
             val next = if (cur.isEmpty()) p else "$cur/$p"
             val st = stat(ctx, pkg, next)
             if (st == null) {
-                DocumentsContract.createDocument(ctx.contentResolver, docUri(ctx, pkg, cur), Document.MIME_TYPE_DIR, p)
+                val made = DocumentsContract.createDocument(ctx.contentResolver, docUri(ctx, pkg, cur), Document.MIME_TYPE_DIR, p)
                     ?: throw Exception("No se pudo crear la carpeta $p")
+                remember(pkg, t, next, made)
             } else if (!st.dir) {
                 throw Exception("$next es un archivo, no carpeta")
             }
@@ -144,6 +318,7 @@ object Saf {
 
     /** Uri para escribir un archivo (lo crea si no existe). */
     private fun fileForWrite(ctx: Context, pkg: String, rel: String): Uri {
+        val t = need(ctx, pkg)
         val st = stat(ctx, pkg, rel)
         if (st != null) {
             if (st.dir) throw Exception("${nameOf(rel)} es una carpeta")
@@ -151,9 +326,11 @@ object Saf {
         }
         val parent = parentOf(rel)
         if (parent.isNotEmpty()) mkdirs(ctx, pkg, parent)
-        // octet-stream: así el sistema respeta el nombre exacto (sin cambiar la extensión).
-        return DocumentsContract.createDocument(ctx.contentResolver, docUri(ctx, pkg, parent), "application/octet-stream", nameOf(rel))
+        // octet-stream: así se respeta el nombre exacto (sin cambiar la extensión).
+        val made = DocumentsContract.createDocument(ctx.contentResolver, docUri(ctx, pkg, parent), "application/octet-stream", nameOf(rel))
             ?: throw Exception("No se pudo crear ${nameOf(rel)}")
+        remember(pkg, t, rel, made)
+        return made
     }
 
     fun readBytes(ctx: Context, pkg: String, rel: String, max: Long): ByteArray? {
@@ -184,28 +361,39 @@ object Saf {
 
     fun delete(ctx: Context, pkg: String, rel: String): Boolean {
         if (clean(rel).isEmpty()) throw Exception("No se puede borrar la carpeta del juego")
-        return try {
-            DocumentsContract.deleteDocument(ctx.contentResolver, docUri(ctx, pkg, rel))
-        } catch (e: java.io.FileNotFoundException) {
+        val uri = try { docUri(ctx, pkg, rel) } catch (e: FileNotFoundException) { return true }
+        val ok = try {
+            DocumentsContract.deleteDocument(ctx.contentResolver, uri)
+        } catch (e: FileNotFoundException) {
             true
         }
+        forget(pkg)
+        return ok
     }
 
     fun rename(ctx: Context, pkg: String, rel: String, newName: String) {
         if (newName.isBlank() || newName.contains('/')) throw Exception("Nombre no válido")
-        val target = (parentOf(rel).let { if (it.isEmpty()) "" else "$it/" }) + newName
-        if (!newName.equals(nameOf(rel), ignoreCase = true) && exists(ctx, pkg, target)) {
-            throw Exception("Ya existe «$newName»")
+        val parent = parentOf(rel)
+        val target = (if (parent.isEmpty()) "" else "$parent/") + newName
+        val onlyCase = newName != nameOf(rel) && newName.equals(nameOf(rel), ignoreCase = true)
+        if (!onlyCase && newName != nameOf(rel) && exists(ctx, pkg, target)) throw Exception("Ya existe «$newName»")
+        try {
+            if (onlyCase) {
+                val tmp = DocumentsContract.renameDocument(ctx.contentResolver, docUri(ctx, pkg, rel), newName + ".fvtmp")
+                    ?: throw Exception("No se pudo renombrar")
+                DocumentsContract.renameDocument(ctx.contentResolver, tmp, newName) ?: throw Exception("No se pudo renombrar")
+            } else {
+                DocumentsContract.renameDocument(ctx.contentResolver, docUri(ctx, pkg, rel), newName)
+                    ?: throw Exception("No se pudo renombrar")
+            }
+        } catch (e: UnsupportedOperationException) {
+            // El Data Folder del juego puede no saber renombrar: se copia y se borra.
+            forget(pkg)
+            copyWithin(ctx, pkg, rel, target)
+            delete(ctx, pkg, rel)
+        } finally {
+            forget(pkg)
         }
-        // Solo cambia mayúsculas: Android a veces no lo deja directo, se pasa por un nombre temporal.
-        if (newName != nameOf(rel) && newName.equals(nameOf(rel), ignoreCase = true)) {
-            val tmp = DocumentsContract.renameDocument(ctx.contentResolver, docUri(ctx, pkg, rel), newName + ".fvtmp")
-                ?: throw Exception("No se pudo renombrar")
-            DocumentsContract.renameDocument(ctx.contentResolver, tmp, newName) ?: throw Exception("No se pudo renombrar")
-            return
-        }
-        DocumentsContract.renameDocument(ctx.contentResolver, docUri(ctx, pkg, rel), newName)
-            ?: throw Exception("No se pudo renombrar")
     }
 
     /** Mueve rel dentro de la carpeta toDir (misma app). */
@@ -224,6 +412,7 @@ object Saf {
         } catch (e: Exception) {
             false
         }
+        forget(pkg)
         if (!ok) {
             // Plan B: copiar y borrar.
             copyWithin(ctx, pkg, rel, target)
@@ -269,7 +458,7 @@ object Saf {
     /** Copia rel (archivo o carpeta) a una carpeta normal. Devuelve la ruta creada. */
     fun copyOut(ctx: Context, pkg: String, rel: String, localDir: File): File {
         val st = stat(ctx, pkg, rel) ?: throw Exception("No existe ${nameOf(rel)}")
-        val dest = File(localDir, st.name.ifEmpty { nameOf(rel) })
+        val dest = File(localDir, nameOf(rel).ifEmpty { st.name })
         fun go(r: String, d: File, isDir: Boolean) {
             if (isDir) {
                 d.mkdirs()

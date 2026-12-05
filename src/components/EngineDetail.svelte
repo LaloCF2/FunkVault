@@ -3,7 +3,7 @@
   import { fly, fade, slide } from "svelte/transition";
   import { flip } from "svelte/animate";
   import { api, errorText, engineStyle, modKindLabel, formatBytes } from "../lib/api.js";
-  import { app, engineInfo, toast, scan, loadApps, suggestedApps, setEngineApp, setEngineFnf, setEngineBase, dirs, motion } from "../lib/store.svelte.js";
+  import { app, engineInfo, toast, scan, loadApps, suggestedApps, setEngineApp, setEngineFnf, setEngineBase, setEngineOffDir, dirs, motion } from "../lib/store.svelte.js";
   import { checkCompat, metaCompat, metaEngines, suggestedEngines, engineNames } from "../lib/compat.js";
   import { log } from "../lib/api.js";
   import { onBack } from "../lib/back.js";
@@ -303,10 +303,10 @@
         await scan(true);
         load();
       } else if (r?.reason === "wrong") {
-        accessHint = `Elegiste otra carpeta. Debe ser «${engine.pkg}» (la que se abre sola): solo toca «Usar esta carpeta» y luego «Permitir».`;
+        accessHint = "Esa carpeta no tiene los mods del juego. Toca el menú ≡ del selector, elige «FNF · Data Folder» y ahí toca «Usar esta carpeta» → «Permitir».";
       } else if (r?.reason === "cancel") {
         accessHint = engine.sdk >= 34
-          ? "Si tu Android no te deja tocar «Usar esta carpeta», es porque bloqueó Android/data. En ese caso usa «Agregar carpeta» con una copia de los mods, o un gestor como ZArchiver."
+          ? "Si en Android/data no te deja, abre el menú ≡ del selector y elige «FNF · Data Folder»: esa sí se puede usar."
           : "No se dio el acceso. Vuelve a intentarlo y toca «Usar esta carpeta» y luego «Permitir».";
       }
     } catch (e) {
@@ -341,7 +341,7 @@
   });
 
   function modPath(mod) {
-    return `${engine.path}/${mod.in_disabled ? "disabled-" + folder : folder}/${mod.id}`;
+    return `${engine.path}/${mod.in_disabled ? safApi.offDir(engine.path, folder) : folder}/${mod.id}`;
   }
 
   function modCompat(mod, kind = engine.kind) {
@@ -888,6 +888,18 @@
   }
 
   let baseValue = $state("");
+  // FNF oficial: carpeta de mods apagados
+  let offChoice = $state(untrack(() => app.meta[engine.path]?.offDir || ""));
+  let offCustom = $state("");
+  function pickOff(name) {
+    const n = String(name || "").trim().replace(/[\\/:*?"<>|]/g, "");
+    haptic();
+    offChoice = n;
+    setEngineOffDir(engine, n);
+    toast(n ? `Los mods apagados se van a «${n}»` : "La carpeta de apagados se detecta sola");
+    load();
+    scan(true);
+  }
   let lookOpen = $state(false);
 
   function openSettings() {
@@ -1074,11 +1086,11 @@
       <div class="access" in:fade={{ duration: motion(250) }}>
         <span class="acc-ico"><Icon name="folder" size={30} /></span>
         <h3>Dale acceso a la carpeta del juego</h3>
-        <p>Android guarda los mods del FNF oficial en <b>Android/data/{engine.pkg}/files/mods</b> y no deja que otras apps entren solas. Se da una sola vez, como en los gestores de archivos:</p>
+        <p>Los mods del FNF oficial viven en su carpeta de datos y Android no deja que otras apps entren solas. Se da una sola vez:</p>
         <ol>
-          <li>Toca <b>Dar acceso</b>: se abre la carpeta del juego.</li>
-          <li>Abajo toca <b>Usar esta carpeta</b>.</li>
-          <li>Confirma con <b>Permitir</b>.</li>
+          <li>Toca <b>Dar acceso</b>: se abre <b>FNF · Data Folder</b> (la carpeta que comparte el juego).</li>
+          <li>Si se abre otra carpeta, toca el menú <b>≡</b> de arriba y elige <b>FNF · Data Folder</b>.</li>
+          <li>Abajo toca <b>Usar esta carpeta</b> y luego <b>Permitir</b>.</li>
         </ol>
         <button class="btn btn-main full" onclick={grantAccess} disabled={granting}>
           {#if granting}<Loader size={6} color="#fff" />{:else}<Icon name="shield" size={18} /> Dar acceso{/if}
@@ -1103,7 +1115,7 @@
       {#each filtered as mod, i (mod.uid)}
         {@const upd = updateFor(engine.path, folder, mod.id)}
         {@const isPicked = picked.includes(mod.uid)}
-        <div animate:flip={{ duration: drag ? 0 : motion(320) }} in:fly={{ y: 16, duration: motion(350), delay: motion(Math.min(i, 8) * 30) }} out:slide={{ duration: motion(250) }}>
+        <div class="mrow" class:still={drag} animate:flip={{ duration: drag ? 0 : motion(320) }} in:fly={{ y: 16, duration: motion(350), delay: motion(Math.min(i, 8) * 30) }} out:slide={{ duration: motion(250) }}>
           <div class="dragwrap" class:lifted={drag?.uid === mod.uid} class:moving={drag && drag.uid !== mod.uid} style="--sy:{dragShift(i)}px">
           <SwipeRow
             disabled={selecting || Boolean(drag)}
@@ -1130,7 +1142,7 @@
               {/if}
               <button class="mod-main" onclick={() => (selecting ? pickToggle(mod) : (actionMod = mod))}>
                 {#if mod.icon}
-                  <img class="mod-icon" src={mod.icon} alt="" />
+                  <img class="mod-icon" src={mod.icon} alt="" decoding="async" />
                 {:else}
                   <div class="mod-icon letter">{mod.title.slice(0, 1).toUpperCase()}</div>
                 {/if}
@@ -1446,6 +1458,19 @@
   <input class="field" bind:value={fnfValue} placeholder="Ej. 0.2.8" />
   <button class="btn btn-main full" onclick={saveFnf}>Guardar versiones</button>
   {#if info.app?.version}<p class="sheet-sub">La app dice v{info.app.version}. Muchos ports de Psych traen ahí la versión de FNF, por eso puedes corregirla.</p>{/if}
+  {#if engine.locked}
+    <p class="label">Dónde quedan los mods apagados</p>
+    <div class="chips-select vers-pick">
+      <button class:on={!offChoice} onclick={() => pickOff("")}>Detectar sola</button>
+      <button class:on={offChoice === "offmods"} onclick={() => pickOff("offmods")}>offmods</button>
+      <button class:on={offChoice === "disabled-mods"} onclick={() => pickOff("disabled-mods")}>disabled-mods</button>
+    </div>
+    <div class="row">
+      <input class="field" bind:value={offCustom} placeholder="Otro nombre de carpeta" />
+      <button class="btn btn-main small" onclick={() => offCustom.trim() && pickOff(offCustom)} disabled={!offCustom.trim()}>Usar</button>
+    </div>
+    <p class="sheet-sub">Al apagar un mod aquí, se mueve a esa carpeta (al lado de mods) y el juego ya no lo ve. El menú de mods del juego beta guarda su propio prendido/apagado aparte.</p>
+  {/if}
   <button class="linked look-btn" onclick={() => { settingsOpen = false; lookOpen = true; }}>
     <div class="letter small" style="background:var(--c)"><Icon name="palette" size={18} /></div>
     <div><b>Personalizar tarjeta</b><small>Color, fondo (degradado, cristal, neón…) y colores del juego</small></div>
@@ -1644,10 +1669,8 @@
     border-radius: 15px;
     display: grid;
     place-items: center;
-    background: rgba(255, 255, 255, 0.07);
+    background: rgba(12, 10, 20, 0.45);
     border: 1px solid var(--line);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
   }
 
   .hero {
@@ -2083,8 +2106,6 @@
     background: rgba(24, 19, 36, 0.96);
     border: 1px solid var(--line);
     box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
   }
 
   .batch-scroll {
@@ -2279,6 +2300,12 @@
     height: 68px;
     border-radius: 18px;
     flex: none;
+  }
+
+  /* Las filas que no se ven no se dibujan (mientras no se esté arrastrando). */
+  .mrow:not(.still) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 80px;
   }
 
   .mod {
