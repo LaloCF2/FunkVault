@@ -739,7 +739,7 @@ class DownloadService : Service() {
                         val r = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                         if (r < 0) break
                         raf.write(buf, 0, r)
-                        seg[2] += r
+                        seg[2] = seg[2] + r.toLong()
                     }
                 }
             }
