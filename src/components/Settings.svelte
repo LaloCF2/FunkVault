@@ -158,6 +158,10 @@
     <Toggle icon="globe" label="Avisar si bajo con datos móviles" hint="Con Wi-Fi no pregunta nada; con datos te deja bajar ya o esperar al Wi-Fi" checked={s.dataWarn} onChange={(v) => setSetting("dataWarn", v)} />
     <Toggle icon="globe" label="Catálogo de LaloCF Ports" hint="Bases, mods y scripts de la página de LaloCF" checked={s.showPorts} onChange={(v) => setSetting("showPorts", v)} />
     <Toggle icon="grid" label="GameBanana" hint="Mod Folders y todo FNF" checked={s.showGameBanana} onChange={(v) => setSetting("showGameBanana", v)} />
+    <Toggle icon="star" label="SwaggyMods" hint="Catálogo de swaggymods.com (se baja desde GameBanana)" checked={s.showSwaggy} onChange={(v) => setSetting("showSwaggy", v)} />
+    {#if s.showSwaggy}
+      <Toggle icon="alert" label="Avisar al entrar a SwaggyMods" hint="Recuerda que algunos de sus mods no se pueden bajar" checked={!s.swaggyNoWarn} onChange={(v) => setSetting("swaggyNoWarn", !v)} />
+    {/if}
   </div>
 
   <h3>Apariencia</h3>

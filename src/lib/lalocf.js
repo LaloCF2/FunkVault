@@ -146,6 +146,44 @@ export async function loadCatalog() {
   return memory;
 }
 
+// ---------- Contador de descargas (igual que trackDownload de la página) ----------
+
+const pad2 = (n) => String(n).padStart(2, "0");
+
+/** Semana ISO "2026-W49" (la misma cuenta que usa la página para el Top de la semana). */
+export function weekKey(d = new Date()) {
+  const u = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const day = u.getUTCDay() || 7;
+  u.setUTCDate(u.getUTCDate() + 4 - day);
+  const y = u.getUTCFullYear();
+  const w = Math.ceil(((u - Date.UTC(y, 0, 1)) / 86400000 + 1) / 7);
+  return `${y}-W${pad2(w)}`;
+}
+
+export const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+const counted = new Map();
+
+/**
+ * Suma una descarga al port (total, semana y día), como cuando alguien la baja en la página.
+ * Si tocan el botón varias veces seguidas solo cuenta una.
+ */
+export function countDownload(item) {
+  const id = item?.id;
+  if (!id || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) return;
+  const now = Date.now();
+  if (now - (counted.get(id) || 0) < 90_000) return;
+  counted.set(id, now);
+  item.downloadsCount = (Number(item.downloadsCount) || 0) + 1;
+  const cached = memory?.items?.find((i) => i.id === id);
+  if (cached && cached !== item) cached.downloadsCount = item.downloadsCount;
+  if (memory) save(CACHE_KEY, memory);
+  api
+    .fbCount([`downloads/${id}`, `downloads_week/${weekKey()}/${id}`, `downloads_day/${dayKey()}/${id}`])
+    .then((n) => log("info", `LaloCF Ports: descarga contada en ${id} (${n}/3)`))
+    .catch((e) => log("info", `LaloCF Ports: no se pudo contar la descarga (${errorText(e)})`));
+}
+
 export function findItem(id) {
   return cachedCatalog()?.items.find((i) => i.id === id) || null;
 }

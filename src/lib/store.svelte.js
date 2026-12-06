@@ -13,6 +13,8 @@ export const SETTINGS_DEFAULTS = {
   // Explorar
   showPorts: true,
   showGameBanana: true,
+  showSwaggy: true,
+  swaggyNoWarn: false,
   // Avisar antes de bajar con datos móviles
   dataWarn: true,
   // Apariencia

@@ -22,6 +22,20 @@ Si juegas mods en el celular ya sabes cómo es: bajas un zip, lo abres con un ge
 
 ---
 
+## Novedades de la 0.6.0
+
+- **FNF oficial (V-Slice):** ya entra a sus mods usando la carpeta **Data Folder** del juego (sin root). Los activas, apagas, borras y renombras como en cualquier otra base.
+- **Carpeta de apagados:** los mods que no quieres jugar se mueven a una carpeta aparte (tú eliges cuál) y regresan con un toque.
+- **SwaggyMods** como fuente nueva en Explorar, además de LaloCF Ports y GameBanana (cada pestaña con su logo).
+- **Descargas más rápidas:** los archivos grandes se bajan en varias partes a la vez, como en el navegador.
+- **MediaFire arreglado:** la app toca el botón de descarga como si fueras tú, con las mismas cookies que Chrome.
+- **Imágenes más rápidas** en Explorar (se piden ya achicadas).
+- Cuando bajas uno de mis ports desde la app, **cuenta la descarga** igual que en la página.
+- **Buscar al culpable del crasheo**, **instalar desde un archivo del celular**, aviso para **bajar solo con Wi-Fi**, temas y color de acento propio, y tarjetas de bases con hasta 5 colores y varios fondos.
+- **Modo creador:** explorador de archivos de las bases (editar código, mover, renombrar, mayúsculas/minúsculas), editor de spritesheets dentro de la app y un montón de herramientas de porter (mayúsculas, cosas de PC, sprites, canciones, duplicados, reemplazar texto, archivos sin usar y **Revisar todo**).
+
+---
+
 ## Cómo instalarla
 
 1. Ve a **[Releases](../../releases)** y descarga el `.apk` más reciente.
@@ -36,7 +50,7 @@ Si juegas mods en el celular ya sabes cómo es: bajas un zip, lo abres con un ge
 
 1. **Motores.** Al abrir, la app busca tus bases de FNF instaladas (Psych, P-Slice, NovaFlare, Codename, JS Engine…). Entra a la que quieras usar.
 2. **Mods.** Ahí ves tus mods con su ícono y nombre. Los activas, desactivas, subes o bajas de prioridad, renombras, borras, o los mueves a otra base.
-3. **Explorar.** Busca mods nuevos en **LaloCF Ports** o en **GameBanana**. Tocas el mod, ves su ficha y sus enlaces de descarga.
+3. **Explorar.** Busca mods nuevos en **LaloCF Ports**, **GameBanana** o **SwaggyMods**. Tocas el mod, ves su ficha y sus enlaces de descarga. (SwaggyMods es una página de otra persona: algunos de sus mods puede que no se dejen bajar desde la app; en esos casos se abre su página.)
 4. **Descargar.** Se baja en segundo plano con notificación. Al terminar, te pregunta dónde instalarlo.
 5. **Jugar.** Botón **Jugar** y abre tu base directamente.
 
@@ -82,8 +96,11 @@ Pega o comparte un enlace de un repositorio y se abre una ficha con sus versione
 
 ## Preguntas que me hacen seguido
 
-**¿Funciona con V-Slice?**
-V-Slice guarda sus mods en `Android/data`, así que ahí no se mete. Tiene su propio botón en GameBanana.
+**¿Funciona con V-Slice (el FNF oficial)?**
+Sí. Entra a la base y toca **Dar acceso**. En el selector abre el menú (las tres rayitas), elige **FNF · Data Folder** y toca **Usar esta carpeta**. Es una sola vez.
+
+**La descarga va lenta o MediaFire no baja.**
+Prueba otra vez con Wi-Fi. Si un enlace de MediaFire sigue sin bajar, ábrelo en el navegador, descárgalo y luego ábrelo con **Abrir con → FunkVault**.
 
 **¿Y los `.rar`?**
 Por ahora esta versión abre `.zip` y `.7z`. El `.rar` depende de una librería que no compiló todavía; si tu mod viene en `.rar`, descomprímelo con tu gestor de archivos y vuelve a intentarlo.

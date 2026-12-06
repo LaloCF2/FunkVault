@@ -14,6 +14,13 @@
   import { jobFor } from "../lib/downloads.svelte.js";
   import { pullRefresh } from "../lib/gestures.js";
   import { haptic } from "../lib/haptics.js";
+  import { thumb, fallback } from "../lib/img.js";
+  import { listMods as swaggyList, whereToGet, SWAGGY } from "../lib/swaggy.js";
+  import { linkAction } from "../lib/lalocf.js";
+  import { api } from "../lib/api.js";
+  import { setSetting, toast } from "../lib/store.svelte.js";
+  import SourceLogo from "./SourceLogo.svelte";
+  import Sheet from "./Sheet.svelte";
 
   let { visible = true, jump = null } = $props();
 
@@ -21,9 +28,10 @@
   let hub = $state(app.settings.showPorts ? "ports" : "gb");
   let hubs = $derived(
     [
-      app.settings.showPorts && { id: "ports", label: "LaloCF", icon: "globe" },
-      app.settings.showGameBanana && { id: "gb", label: "GameBanana", icon: "grid" },
-      { id: "fav", label: "Favoritos", icon: "heart" },
+      app.settings.showPorts && { id: "ports", label: "LaloCF" },
+      app.settings.showGameBanana && { id: "gb", label: "GameBanana" },
+      app.settings.showSwaggy !== false && { id: "swaggy", label: "Swaggy" },
+      { id: "fav", label: "Favoritos" },
     ].filter(Boolean)
   );
   $effect(() => {
@@ -34,11 +42,77 @@
     if (jump?.source) untrack(() => setHub(jump.source === "ports" ? "ports" : "gb"));
   });
 
-  function setHub(h) {
+  function setHub(h, warned = false) {
+    // SwaggyMods es de otra persona: avisamos antes de entrar.
+    if (h === "swaggy" && hub !== "swaggy" && !warned && !app.settings.swaggyNoWarn) {
+      haptic();
+      swWarn = true;
+      return;
+    }
     if (h !== hub) haptic();
     hub = h;
     if (h === "ports" && !catalog) loadPorts();
     if (h === "gb" && !items.length) loadPage(true);
+    if (h === "swaggy" && !sw.items.length) loadSwaggy(true);
+  }
+
+  // ---------- SwaggyMods ----------
+  let swWarn = $state(false);
+  let swNoWarn = $state(false);
+  let sw = $state({ items: [], page: 1, pages: 1, loading: false, error: "", query: "", active: "", mobile: false, order: "" });
+  let swOpening = $state("");
+
+  function enterSwaggy() {
+    if (swNoWarn) setSetting("swaggyNoWarn", true);
+    swWarn = false;
+    setHub("swaggy", true);
+  }
+
+  async function loadSwaggy(reset = false) {
+    if (sw.loading) return;
+    sw.loading = true;
+    sw.error = "";
+    if (reset) {
+      sw.page = 1;
+      sw.items = [];
+      sw.pages = 1;
+    }
+    try {
+      const res = await swaggyList({ page: sw.page, q: sw.active, mobile: sw.mobile, order: sw.order });
+      const seen = new Set(sw.items.map((i) => i.id));
+      sw.items = [...sw.items, ...res.items.filter((r) => !seen.has(r.id))];
+      sw.pages = Math.max(sw.pages, res.pages);
+      if (!res.items.length) sw.pages = sw.page - 1;
+      sw.page += 1;
+    } catch (e) {
+      sw.error = errorText(e);
+      log("error", "SwaggyMods: " + sw.error);
+    }
+    sw.loading = false;
+  }
+
+  function swSet(patch) {
+    haptic();
+    Object.assign(sw, patch);
+    loadSwaggy(true);
+  }
+
+  /** Abre un mod de SwaggyMods: si está en GameBanana se abre su ficha (con descarga). */
+  async function openSwaggy(m) {
+    if (swOpening) return;
+    swOpening = m.slug || m.id;
+    try {
+      const where = await whereToGet(m.slug || m.id);
+      if (where.gbId) openLayer({ layer: "gbmod", id: Number(where.gbId) });
+      else if (where.link && linkAction(where.link) === "download") await downloadLink(where.link, m.title);
+      else {
+        toast("Este mod no se puede bajar desde la app. Se abre su página.");
+        await api.openUrl(where.link || where.page || `${SWAGGY}/mods/${m.slug || m.id}`);
+      }
+    } catch (e) {
+      toast(`No se pudo abrir: ${errorText(e)}`, "error");
+    }
+    swOpening = "";
   }
 
   // ---------- LaloCF Ports ----------
@@ -200,13 +274,16 @@
   async function refresh() {
     if (hub === "ports") await loadPorts();
     else if (hub === "gb") await loadPage(true);
+    else if (hub === "swaggy") await loadSwaggy(true);
   }
 
   function favCard(source, m) {
-    return source === "ports"
-      ? { source, id: m.id, title: m.title, img: m.img, sub: m.engine || KINDS[m.kind]?.label }
-      : { source, id: m.id, title: m.name, img: m.image, sub: m.author };
+    if (source === "ports") return { source, id: m.id, title: m.title, img: m.img, sub: m.engine || KINDS[m.kind]?.label };
+    if (source === "swaggy") return { source, id: m.id, slug: m.slug, title: m.title, img: m.image, sub: m.author };
+    return { source, id: m.id, title: m.name, img: m.image, sub: m.author };
   }
+
+  const SOURCE_NAME = { ports: "LaloCF Ports", gb: "GameBanana", swaggy: "SwaggyMods" };
 
   function heart(e, source, m) {
     e.stopPropagation();
@@ -214,6 +291,7 @@
   }
 
   function openFav(f) {
+    if (f.source === "swaggy") return openSwaggy(f);
     openLayer(f.source === "ports" ? { layer: "ports", id: f.id } : { layer: "gbmod", id: f.id });
   }
 
@@ -253,7 +331,7 @@
   onMount(() => {
     // El catálogo guardado se muestra al instante y se actualiza por detrás.
     if (hub === "ports") loadPorts();
-    else if (!items.length) loadPage(true);
+    else if (hub === "gb" && !items.length) loadPage(true);
   });
 </script>
 
@@ -279,22 +357,25 @@
     <div class="hubs rise" style="--d:90ms; --n:{hubs.length}" style:--i={hubs.findIndex((h) => h.id === hub)}>
       <span class="hub-ind"></span>
       {#each hubs as h}
-        <button class:on={hub === h.id} onclick={() => setHub(h.id)}><Icon name={h.id === "fav" && hub === "fav" ? "heartFill" : h.icon} size={17} /> {h.label}{#if h.id === "fav" && favs.list.length}<small class="fav-n">{favs.list.length}</small>{/if}</button>
+        <button class:on={hub === h.id} onclick={() => setHub(h.id)}>
+          <SourceLogo id={h.id} active={hub === h.id} />
+          <span class="hub-name">{h.label}{#if h.id === "fav" && favs.list.length}<small class="fav-n">{favs.list.length}</small>{/if}</span>
+        </button>
       {/each}
     </div>
   {/if}
 
   {#if hub === "fav"}
     {#if !favs.list.length}
-      <Empty icon="heart" title="Aún no tienes favoritos" text="Toca el corazón en un mod de LaloCF Ports o GameBanana para guardarlo aquí y bajarlo después." />
+      <Empty icon="heart" title="Aún no tienes favoritos" text="Toca el corazón en un mod de LaloCF Ports, GameBanana o SwaggyMods para guardarlo aquí y bajarlo después." />
     {:else}
       <div class="grid">
         {#each favs.list as f, i (f.key)}
           {@const jb = jobFor(f.title)}
           <div class="item" class:anim={i < 12} role="button" tabindex="0" style="--d:{(i % 10) * 45}ms" onclick={() => openFav(f)} onkeydown={keyOpen(() => openFav(f))}>
             <div class="thumb">
-              {#if f.img}<img src={f.img} alt="" loading="lazy" decoding="async" />{/if}
-              <span class="likes">{f.source === "ports" ? "LaloCF Ports" : "GameBanana"}</span>
+              {#if f.img}<img src={thumb(f.img)} data-orig={f.img} alt="" loading="lazy" decoding="async" onload={imgLoaded} onerror={fallback} />{/if}
+              <span class="likes">{SOURCE_NAME[f.source] || "GameBanana"}</span>
               <button class="heart on" onclick={(e) => { e.stopPropagation(); toggleFav(f); }} aria-label="Quitar de favoritos"><Icon name="heartFill" size={17} /></button>
               {#if jb}<span class="cardbar"><i style="width:{jb.total ? (jb.done / jb.total) * 100 : 8}%"></i></span>{/if}
             </div>
@@ -307,7 +388,7 @@
       </div>
     {/if}
   {:else if !hubs.length}
-    <p class="results">Activa LaloCF Ports o GameBanana en Ajustes para explorar mods.</p>
+    <p class="results">Activa LaloCF Ports, GameBanana o SwaggyMods en Ajustes para explorar mods.</p>
   {:else if hub === "ports"}
     <div class="search rise" style="--d:110ms">
       <Icon name="search" size={18} />
@@ -345,7 +426,7 @@
         {@const fav = isFav("ports", m.id)}
         <div class="item" role="button" tabindex="0" class:feat={i === 0 && pKind === "mod" && !pQuery} class:logo={m.kind === "apk"} class:anim={i < 12} style="--d:{(i % 10) * 45}ms" onclick={() => openLayer({ layer: "ports", id: m.id })} onkeydown={keyOpen(() => openLayer({ layer: "ports", id: m.id }))}>
           <div class="thumb">
-            {#if m.img}<img src={m.img} alt="" loading={i < 6 ? "eager" : "lazy"} decoding="async" fetchpriority={i < 4 ? "high" : "auto"} onload={imgLoaded} />{/if}
+            {#if m.img}<img src={thumb(m.img, i === 0 && pKind === "mod" && !pQuery ? 900 : 480)} data-orig={m.img} alt="" loading={i < 6 ? "eager" : "lazy"} decoding="async" fetchpriority={i < 4 ? "high" : "auto"} onload={imgLoaded} onerror={fallback} />{/if}
             <span class="likes">
               {#if m.pinned}<Icon name="star" size={11} />{/if}
               {#if m.isNew}Nuevo{:else if m.downloadsCount}<Icon name="download" size={11} /> {formatCount(m.downloadsCount)}{:else if m.version}{m.version.slice(0, 18)}{/if}
@@ -380,6 +461,56 @@
     {#if portsLoading && pItems.length}
       <p class="results updating"><Loader size={5} /> Actualizando catálogo…</p>
     {/if}
+  {:else if hub === "swaggy"}
+    <div class="search rise" style="--d:110ms">
+      <Icon name="search" size={18} />
+      <input bind:value={sw.query} placeholder="Buscar en SwaggyMods…" onkeydown={(e) => e.key === "Enter" && swSet({ active: sw.query.trim() })} />
+      {#if sw.active}
+        <button class="x" onclick={() => swSet({ query: "", active: "" })} aria-label="Quitar búsqueda"><Icon name="close" size={16} /></button>
+      {/if}
+    </div>
+    <div class="sorts">
+      <button class:on={!sw.order} onclick={() => swSet({ order: "" })}>Nuevos</button>
+      <button class:on={sw.order === "descargas"} onclick={() => swSet({ order: "descargas" })}>Más descargados</button>
+      <span class="sep"></span>
+      <button class="with-ic" class:on={sw.mobile} onclick={() => swSet({ mobile: !sw.mobile })}><Icon name="phone" size={14} /> Jugables en móvil</button>
+    </div>
+    {#if sw.active}<p class="results">Resultados para «{sw.active}»</p>{/if}
+
+    <div class="grid">
+      {#each sw.items as m, i (m.id)}
+        {@const jb = jobFor(m.title)}
+        {@const fav = isFav("swaggy", m.id)}
+        <div class="item" role="button" tabindex="0" class:opening={swOpening === m.slug} class:anim={i < 12} style="--d:{(i % 10) * 40}ms" onclick={() => openSwaggy(m)} onkeydown={keyOpen(() => openSwaggy(m))}>
+          <div class="thumb">
+            {#if m.image}<img src={m.image} data-orig={m.imageFull} alt="" loading={i < 6 ? "eager" : "lazy"} decoding="async" fetchpriority={i < 4 ? "high" : "auto"} onload={imgLoaded} onerror={fallback} />{/if}
+            <span class="likes">{#if m.rating}<Icon name="star" size={11} /> {m.rating.toFixed(1)}{:else if m.num}#{m.num}{:else}Swaggy{/if}</span>
+            <button class="heart" class:on={fav} onclick={(e) => heart(e, "swaggy", m)} aria-label={fav ? "Quitar de favoritos" : "Guardar en favoritos"}><Icon name={fav ? "heartFill" : "heart"} size={17} /></button>
+            {#if swOpening === m.slug}<span class="opening-veil" in:fade={{ duration: 150 }}><Loader size={6} /></span>{/if}
+            {#if jb}<span class="cardbar"><i style="width:{jb.total ? (jb.done / jb.total) * 100 : 8}%"></i></span>{/if}
+          </div>
+          <div class="meta">
+            <b>{m.title}</b>
+            <small>{#if m.tags[0]}<i class="eng" style="--c:{m.tags[0].match(/slice/i) ? '#12fa05' : m.tags[0].match(/psych/i) ? '#c084fc' : m.tags[0].match(/codename/i) ? '#ff9f43' : 'var(--accent-3)'}">{m.tags[0]}</i>{/if}{m.author ? (m.tags[0] ? " · " : "") + m.author : ""}</small>
+          </div>
+        </div>
+      {/each}
+      {#if sw.loading}
+        {#each [0, 1, 2, 3] as i}
+          <div class="item skel ph" in:fade></div>
+        {/each}
+      {/if}
+    </div>
+
+    {#if sw.error}
+      <div class="error">
+        {sw.error}
+        <button onclick={() => loadSwaggy(!sw.items.length)}>Reintentar</button>
+      </div>
+    {:else if !sw.loading && !sw.items.length}
+      <Empty compact icon="search" title="Sin resultados" text="Prueba con otra palabra." />
+    {/if}
+    {#if sw.page <= sw.pages && sw.items.length && !sw.error}<div class="sentinel" use:nearEnd={() => !sw.loading && visible && loadSwaggy()}></div>{/if}
   {:else}
   <div class="search rise" style="--d:110ms">
     <Icon name="search" size={18} />
@@ -450,6 +581,19 @@
   {#if more && items.length && !error}<div class="sentinel" use:nearEnd={() => !loading && visible && loadPage()}></div>{/if}
   {/if}
 </main>
+
+<Sheet open={swWarn} onClose={() => (swWarn = false)} title="Antes de entrar a SwaggyMods" expandable={false}>
+  <div class="sw-warn">
+    <span class="sw-logo"><SourceLogo id="swaggy" size={46} /></span>
+    <p><b>SwaggyMods es una página de otra persona.</b> FunkVault lee su lista y baja cada mod desde donde está subido (casi siempre GameBanana).</p>
+    <p class="muted-line"><Icon name="alert" size={15} /> Tal vez varios mods no se puedan descargar desde la app. En esos casos se abre su página.</p>
+    <label class="sw-check"><input type="checkbox" bind:checked={swNoWarn} /> No volver a avisar</label>
+    <div class="sw-row">
+      <button class="btn-ghost" onclick={() => (swWarn = false)}>Cancelar</button>
+      <button class="btn-main" onclick={enterSwaggy}>Entrar de todos modos</button>
+    </div>
+  </div>
+</Sheet>
 
 <style>
   main {
@@ -805,6 +949,102 @@
     color: #fff;
   }
 
+  .hubs button {
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .hub-name {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.74rem;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .sorts .with-ic {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .opening-veil {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(8, 6, 14, 0.55);
+    z-index: 3;
+  }
+
+  .item.opening {
+    transform: scale(0.97);
+  }
+
+  .sw-warn {
+    display: grid;
+    gap: 10px;
+    padding-bottom: 6px;
+  }
+
+  .sw-logo {
+    justify-self: center;
+    animation: swPop 0.5s var(--spring, ease) both;
+  }
+
+  @keyframes swPop {
+    from {
+      transform: scale(0.5) rotate(-20deg);
+      opacity: 0;
+    }
+  }
+
+  .sw-warn p {
+    margin: 0;
+    line-height: 1.45;
+    font-size: 0.92rem;
+  }
+
+  .muted-line {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(255, 196, 0, 0.09);
+    color: #ffd76b;
+  }
+
+  .sw-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 0.86rem;
+  }
+
+  .sw-check input {
+    flex: none;
+    padding: 0;
+    margin: 0;
+    width: 18px;
+    height: 18px;
+    accent-color: var(--accent);
+  }
+
+  .sw-row {
+    display: grid;
+    grid-template-columns: 1fr 1.6fr;
+    gap: 10px;
+    margin-top: 4px;
+  }
+
+  .sw-row button {
+    padding: 13px 10px;
+    border-radius: 15px;
+  }
+
   .sources small {
     margin-left: 6px;
     padding: 1px 7px;
@@ -924,7 +1164,7 @@
 
   .hubs button {
     font-size: 0.86rem;
-    padding: 11px 4px !important;
+    padding: 9px 2px 8px !important;
   }
 
   .link-row :global(.ico) {

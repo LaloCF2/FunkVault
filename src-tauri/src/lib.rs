@@ -69,6 +69,7 @@ pub fn run() {
             library::rename_download,
             library::export_mod,
             net::http_text,
+            net::fb_count,
             net::download_file,
             net::cancel_download,
             logs::log_line,

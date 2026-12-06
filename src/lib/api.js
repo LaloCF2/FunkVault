@@ -40,6 +40,7 @@ async function demoCall(cmd, args = {}) {
   if (cmd === "scan_engines") return demo.engines;
   if (cmd === "list_mods") return /Codename/.test(args.enginePath || "") ? { ...demo.mods, mods: demo.mods.mods.map((m) => ({ ...m, title: "CN " + m.title })) } : demo.mods;
   if (cmd === "list_apps") return { apps: [] };
+  if (cmd === "fb_count") return (args.paths || []).length;
   if (cmd === "take_pending_import") return { kind: "none" };
   if (cmd === "get_logs") return [{ ts: Date.now(), level: "info", msg: "Modo de prueba en navegador" }];
   if (cmd === "list_downloads") return [
@@ -168,6 +169,7 @@ export const api = {
       : call("detect_mod", { enginePath, folder, modId, inDisabled }),
 
   httpText: (url) => call("http_text", { url }),
+  fbCount: (paths) => call("fb_count", { paths }),
   analyze: (path) => call("analyze_archive", { path }),
   install: (args) => call("install_mod", args),
   extractAll: (id, archivePath, destDir) => call("extract_all", { id, archivePath, destDir }),

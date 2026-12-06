@@ -63,6 +63,53 @@ pub async fn http_text(url: String) -> Result<TextResponse, String> {
     Ok(TextResponse { status, url: final_url, content_type, body })
 }
 
+const FIREBASE: &str = "https://fnf-mobile-lalocf-default-rtdb.firebaseio.com";
+
+/// Solo estas rutas de contadores se pueden tocar (nada más de la base de datos).
+fn counter_path_ok(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let id_ok = |s: &str| !s.is_empty() && s.len() <= 80 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    match parts.as_slice() {
+        ["downloads", id] => id_ok(id),
+        ["downloads_week", week, id] => {
+            // 2026-W49
+            week.len() == 8 && digits(&week[..4]) && &week[4..6] == "-W" && digits(&week[6..]) && id_ok(id)
+        }
+        ["downloads_day", day, id] => {
+            // 2026-12-05
+            let d: Vec<&str> = day.split('-').collect();
+            d.len() == 3 && d[0].len() == 4 && d[1].len() == 2 && d[2].len() == 2 && d.iter().all(|x| digits(x)) && id_ok(id)
+        }
+        _ => false,
+    }
+}
+
+/// Suma 1 a un contador de descargas de LaloCF Ports (igual que la página:
+/// el servidor hace la suma, así no se pierden descargas de dos personas a la vez).
+#[tauri::command]
+pub async fn fb_count(paths: Vec<String>) -> Result<u32, String> {
+    let mut ok = 0;
+    for path in paths.iter().take(3) {
+        if !counter_path_ok(path) {
+            return Err(format!("Contador no permitido: {path}"));
+        }
+        let url = format!("{FIREBASE}/{path}.json");
+        let res = client()?
+            .put(&url)
+            .header("Content-Type", "application/json")
+            .body(r#"{".sv":{"increment":1}}"#)
+            .send()
+            .await;
+        match res {
+            Ok(r) if r.status().is_success() => ok += 1,
+            Ok(r) => logs::info(&format!("Contador {path}: HTTP {}", r.status().as_u16())),
+            Err(e) => logs::info(&format!("Contador {path}: {e}")),
+        }
+    }
+    Ok(ok)
+}
+
 fn header(resp: &reqwest::Response, name: &str) -> String {
     resp.headers()
         .get(name)
@@ -259,5 +306,23 @@ pub async fn download_file<R: Runtime>(
 pub fn cancel_download(id: String) {
     if let Ok(mut c) = cancelled().lock() {
         c.insert(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::counter_path_ok;
+
+    #[test]
+    fn counter_paths() {
+        assert!(counter_path_ok("downloads/mod97_7"));
+        assert!(counter_path_ok("downloads_week/2026-W49/mod97_7"));
+        assert!(counter_path_ok("downloads_day/2026-12-05/apk-3"));
+        assert!(!counter_path_ok("downloads"));
+        assert!(!counter_path_ok("mods_custom/x"));
+        assert!(!counter_path_ok("downloads/../users"));
+        assert!(!counter_path_ok("downloads/a.b"));
+        assert!(!counter_path_ok("downloads_week/2026-49/x"));
+        assert!(!counter_path_ok("downloads_day/2026-1-05/x"));
     }
 }

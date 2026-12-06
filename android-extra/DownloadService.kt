@@ -17,6 +17,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.CookieHandler
 import java.net.CookieManager
 import java.net.CookiePolicy
@@ -25,6 +26,7 @@ import java.net.URL
 import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicReference
 
 /** Una descarga de la cola. */
 class DownloadJob(
@@ -34,9 +36,13 @@ class DownloadJob(
     val title: String,
     val destDir: String,
     /** Cookies y navegador con que se sacó el enlace (MediaFire con navegador invisible). */
-    val cookie: String? = null,
-    val userAgent: String? = null,
+    @Volatile var cookie: String? = null,
+    @Volatile var userAgent: String? = null,
 ) {
+    /** Ya se intentó sacar el enlace con el navegador invisible desde el servicio. */
+    @Volatile var webTried: Boolean = false
+    /** El servidor no dejó bajar en partes: se baja de corrido. */
+    @Volatile var noSplit: Boolean = false
     /** Esperar a tener Wi-Fi antes de bajar (para no gastar datos). */
     @Volatile var wifiOnly: Boolean = false
     /** queued | waiting (esperando Wi-Fi) | running | paused | done | error | cancelled */
@@ -73,6 +79,9 @@ class DownloadService : Service() {
         const val ONGOING_ID = 4200
         const val EXTRA_OPEN = "fv_open_path"
 
+        /** Desde este tamaño se baja en varias partes a la vez. */
+        private const val SPLIT_MIN = 4L * 1048576
+
         private const val UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -104,7 +113,10 @@ class DownloadService : Service() {
                 it.cancelled = true
                 if (it.status == "queued" || it.status == "paused" || it.status == "error") {
                     it.status = "cancelled"
-                    if (it.partPath.isNotEmpty()) File(it.partPath).delete()
+                    if (it.partPath.isNotEmpty()) {
+                        File(it.partPath).delete()
+                        File(it.partPath + ".seg").delete()
+                    }
                 }
             }
         }
@@ -256,12 +268,12 @@ class DownloadService : Service() {
         job.status = if (job.cancelled) "cancelled" else "error"
         job.error = e.message ?: "Error desconocido"
         // Si se canceló se borra lo descargado; si falló se guarda para poder reintentar.
-        if (job.cancelled && job.partPath.isNotEmpty()) File(job.partPath).delete()
+        if (job.cancelled) dropPart(job.partPath)
     }
 
     // ---------- Conexión ----------
 
-    private fun open(urlStr: String, referer: String? = null, from: Long = 0, job: DownloadJob? = null): HttpURLConnection {
+    private fun open(urlStr: String, referer: String? = null, from: Long = 0, job: DownloadJob? = null, to: Long = -1): HttpURLConnection {
         var url = urlStr
         repeat(12) {
             val c = URL(url).openConnection() as HttpURLConnection
@@ -269,13 +281,17 @@ class DownloadService : Service() {
             c.connectTimeout = 20000
             c.readTimeout = 60000
             c.setRequestProperty("User-Agent", job?.userAgent?.takeIf { it.isNotBlank() } ?: UA)
-            job?.cookie?.takeIf { it.isNotBlank() }?.let { ck ->
-                if (url.contains("mediafire.com")) c.setRequestProperty("Cookie", ck)
+            if (job != null && url.contains("mediafire.com")) {
+                // Las mismas cookies que tiene el navegador invisible (como Chrome).
+                val web = try { android.webkit.CookieManager.getInstance().getCookie(url) } catch (e: Throwable) { null }
+                val ck = web?.takeIf { it.isNotBlank() } ?: job.cookie
+                if (!ck.isNullOrBlank()) c.setRequestProperty("Cookie", ck)
             }
             c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/octet-stream,*/*;q=0.8")
             c.setRequestProperty("Accept-Language", "es-MX,es;q=0.9,en;q=0.8")
             if (referer != null) c.setRequestProperty("Referer", referer)
-            if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
+            if (to >= 0) c.setRequestProperty("Range", "bytes=$from-$to")
+            else if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
             val code = c.responseCode
             if (code in 300..399) {
                 val loc = c.getHeaderField("Location") ?: throw Exception("Redirección sin destino")
@@ -422,8 +438,35 @@ class DownloadService : Service() {
 
     // ---------- Descarga ----------
 
+    private fun segFile(part: File) = File(part.path + ".seg")
+
+    private fun dropPart(path: String) {
+        if (path.isEmpty()) return
+        File(path).delete()
+        File("$path.seg").delete()
+    }
+
+    /**
+     * MediaFire nos regresó a su página: sacamos el enlace con el navegador invisible
+     * (tocando el botón como en Chrome). Solo una vez por descarga.
+     */
+    private fun mediafireByWeb(job: DownloadJob): Boolean {
+        if (job.webTried || !isMediafirePage(job.original)) return false
+        job.webTried = true
+        val (r, err) = WebResolver.resolveBlocking(this, job.original, 30000)
+        if (r == null) {
+            if (err != null && (err.contains("borrado") || err.contains("bloqueó"))) throw Exception(err)
+            return false
+        }
+        job.url = r.url
+        job.referer = r.referer
+        if (r.cookie.isNotBlank()) job.cookie = r.cookie
+        if (r.userAgent.isNotBlank()) job.userAgent = r.userAgent
+        return true
+    }
+
     private fun download(job: DownloadJob, attempt: Int = 0) {
-        if (attempt > 3) throw Exception("El enlace abrió una página web en vez del archivo. Descárgalo desde el navegador y ábrelo con FunkVault.")
+        if (attempt > 4) throw Exception("El enlace abrió una página web en vez del archivo. Descárgalo desde el navegador y ábrelo con FunkVault.")
 
         // MediaFire: primero sacamos el enlace real de la página.
         if (isMediafirePage(job.url)) {
@@ -431,6 +474,18 @@ class DownloadService : Service() {
         }
 
         val part0 = if (job.partPath.isNotEmpty()) File(job.partPath) else null
+
+        // Continuar una descarga que iba en partes.
+        if (part0 != null && segFile(part0).exists()) {
+            val segs = if (!job.noSplit && job.total > 0 && part0.exists()) loadSegs(segFile(part0), job.total) else null
+            if (segs != null) {
+                parallel(job, part0, segs)
+                finish(job, part0)
+                return
+            }
+            dropPart(part0.path)
+        }
+
         val resumeFrom = if (part0 != null && part0.exists()) part0.length() else 0L
 
         val c = open(job.url, job.referer, resumeFrom, job)
@@ -448,6 +503,7 @@ class DownloadService : Service() {
                 job.url = job.original
                 return download(job, attempt + 1)
             }
+            if ((code == 403 || code == 410) && mediafireByWeb(job)) return download(job, attempt + 1)
             throw Exception("El servidor respondió $code")
         }
         val type = c.contentType ?: ""
@@ -463,11 +519,14 @@ class DownloadService : Service() {
             if (isMediafirePage(job.original) || job.url.contains("mediafire.com")) {
                 mediafireError(html)?.let { throw Exception(it) }
                 val direct = mediafireFromHtml(html)
-                if (direct != null && direct != job.url) {
+                if (direct != null && direct != job.url && attempt < 2) {
                     job.referer = job.url
                     job.url = direct
                     return download(job, attempt + 1)
                 }
+                // Nos regresó a la misma página: lo sacamos como lo haría Chrome.
+                if (mediafireByWeb(job)) return download(job, attempt + 1)
+                throw Exception("MediaFire no dejó bajar el archivo desde la app. Ábrelo en el navegador, descárgalo y luego ábrelo con FunkVault.")
             }
             val lower = html.lowercase()
             throw Exception(
@@ -490,7 +549,7 @@ class DownloadService : Service() {
             job.total = full ?: (resumeFrom + c.contentLengthLong.coerceAtLeast(0))
         } else {
             // Empezamos de cero (el servidor no deja continuar o es la primera vez).
-            part0?.delete()
+            part0?.let { dropPart(it.path) }
             val dir = File(job.destDir)
             dir.mkdirs()
             val base = clean(nameFrom(c, job))
@@ -507,6 +566,17 @@ class DownloadService : Service() {
             job.path = out.absolutePath
             job.done = 0
             job.total = c.contentLengthLong.coerceAtLeast(0)
+        }
+
+        // Archivo grande y el servidor deja pedir pedazos: varias conexiones a la vez
+        // (como hace Chrome). Así una conexión lenta no frena toda la descarga.
+        val ranges = (c.getHeaderField("Accept-Ranges") ?: "").contains("bytes", ignoreCase = true)
+        if (!resuming && code == 200 && ranges && job.total >= SPLIT_MIN && !job.noSplit) {
+            job.url = c.url.toString()
+            c.disconnect()
+            parallel(job, part, splitSegs(job.total))
+            finish(job, part)
+            return
         }
 
         var lastUpdate = 0L
@@ -543,6 +613,140 @@ class DownloadService : Service() {
         }
         if (job.total > 0 && job.done < job.total) throw IOException("La descarga se cortó")
         finish(job, part)
+    }
+
+    // ---------- Descarga en partes ----------
+
+    /** Error de una parte que no vale la pena reintentar con la misma conexión. */
+    private class SplitRefused(msg: String) : IOException(msg)
+
+    private fun splitSegs(total: Long): Array<LongArray> {
+        val n = when {
+            total >= 96L * 1048576 -> 6
+            total >= 24L * 1048576 -> 5
+            else -> 4
+        }
+        val size = total / n
+        return Array(n) { i ->
+            val start = i * size
+            val end = if (i == n - 1) total - 1 else start + size - 1
+            longArrayOf(start, end, 0L)
+        }
+    }
+
+    private fun saveSegs(f: File, segs: Array<LongArray>) {
+        try {
+            f.writeText(segs.joinToString(";") { "${it[0]},${it[1]},${it[2]}" })
+        } catch (e: Exception) { }
+    }
+
+    private fun loadSegs(f: File, total: Long): Array<LongArray>? = try {
+        val segs = f.readText().trim().split(';').map { p ->
+            val v = p.split(',').map { it.trim().toLong() }
+            longArrayOf(v[0], v[1], v[2])
+        }.toTypedArray()
+        if (segs.isEmpty() || segs.last()[1] != total - 1) null else segs
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun parallel(job: DownloadJob, part: File, segs: Array<LongArray>) {
+        val sf = segFile(part)
+        RandomAccessFile(part, "rw").use { if (it.length() != job.total) it.setLength(job.total) }
+        job.partPath = part.absolutePath
+        saveSegs(sf, segs)
+        val failure = AtomicReference<Exception?>(null)
+        val url = job.url
+        val referer = job.referer
+        val workers = segs.filter { it[0] + it[2] <= it[1] }.map { seg ->
+            Thread {
+                var tries = 0
+                while (failure.get() == null) {
+                    try {
+                        pullSegment(job, part, url, referer, seg, failure)
+                        break
+                    } catch (e: SplitRefused) {
+                        failure.compareAndSet(null, e)
+                        break
+                    } catch (e: IOException) {
+                        if (tries < 4 && !job.cancelled && !job.pauseRequested && failure.get() == null) {
+                            tries++
+                            try { Thread.sleep(800L * tries) } catch (i: InterruptedException) { }
+                            continue
+                        }
+                        failure.compareAndSet(null, e)
+                        break
+                    } catch (e: Exception) {
+                        failure.compareAndSet(null, e)
+                        break
+                    }
+                }
+            }.also { it.start() }
+        }
+        var lastSave = 0L
+        var mark = System.currentTimeMillis()
+        var markDone = segs.sumOf { it[2] }
+        job.done = markDone
+        while (workers.any { it.isAlive }) {
+            try { Thread.sleep(350) } catch (i: InterruptedException) { }
+            val now = System.currentTimeMillis()
+            job.done = segs.sumOf { it[2] }
+            if (now - mark >= 1000) {
+                val inst = (job.done - markDone) * 1000 / (now - mark)
+                job.speed = if (job.speed == 0L) inst else (job.speed * 2 + inst) / 3
+                mark = now
+                markDone = job.done
+                updateProgress(job)
+            }
+            if (now - lastSave > 2000) {
+                lastSave = now
+                saveSegs(sf, segs)
+            }
+        }
+        job.done = segs.sumOf { it[2] }
+        saveSegs(sf, segs)
+        failure.get()?.let { throw it }
+        if (segs.any { it[0] + it[2] <= it[1] }) throw IOException("La descarga se cortó")
+        sf.delete()
+    }
+
+    private fun pullSegment(
+        job: DownloadJob, part: File, url: String, referer: String?, seg: LongArray,
+        failure: AtomicReference<Exception?>,
+    ) {
+        val from = seg[0] + seg[2]
+        if (from > seg[1]) return
+        val c = open(url, referer, from, job, seg[1])
+        try {
+            val code = c.responseCode
+            if (code != 206 || (c.contentType ?: "").startsWith("text/html")) {
+                // El servidor no quiere partes (o el enlace caducó): se baja de corrido.
+                job.noSplit = true
+                if (code in 400..499 && isMediafirePage(job.original)) job.url = job.original
+                if (code >= 500) throw IOException("El servidor respondió $code")
+                throw SplitRefused("El servidor no dejó bajar en partes")
+            }
+            RandomAccessFile(part, "rw").use { raf ->
+                raf.seek(from)
+                c.inputStream.use { input ->
+                    val buf = ByteArray(128 * 1024)
+                    while (true) {
+                        if (job.cancelled) throw Exception("Descarga cancelada")
+                        if (job.pauseRequested) throw PausedException()
+                        if (failure.get() != null) return
+                        val left = seg[1] - (seg[0] + seg[2]) + 1
+                        if (left <= 0) break
+                        val r = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                        if (r < 0) break
+                        raf.write(buf, 0, r)
+                        seg[2] += r
+                    }
+                }
+            }
+            if (seg[0] + seg[2] <= seg[1]) throw IOException("Una parte se cortó")
+        } finally {
+            c.disconnect()
+        }
     }
 
     private fun finish(job: DownloadJob, part: File) {

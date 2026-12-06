@@ -1,10 +1,12 @@
 name: Compilar APK
 
 # Cada push a main compila un APK DE PRUEBA (solo en Artifacts, no en Releases).
-# Para publicar a todos: Actions > Compilar APK > Run workflow > marca "Publicar en Releases".
+# Para publicar a todos: Actions > Compilar APK > Run workflow > marca "Publicar en Releases",
+# o sube una etiqueta "v<versión>" (por ejemplo v0.6.0).
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       publicar:
@@ -184,7 +186,7 @@ jobs:
             echo "### FunkVault v$APP_VER"
             echo "- Funciones opcionales: $FEATS_OK"
             echo "- APK de prueba: en **Artifacts** (abajo)."
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.publicar }}" = "true" ]; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.publicar }}" = "true" ] || [ "${{ startsWith(github.ref, 'refs/tags/v') }}" = "true" ]; then
               echo "- Publicado en **Releases** para todos."
             else
               echo "- **No** se publicó en Releases (los usuarios no lo ven)."
@@ -194,16 +196,21 @@ jobs:
       # Solo si lo pides a mano (Run workflow > Publicar en Releases).
       # La app revisa ahí si hay actualización (Ajustes > Buscar actualizaciones).
       - name: Publicar en Releases
-        if: env.HAS_KEY == 'true' && github.event_name == 'workflow_dispatch' && inputs.publicar
+        if: env.HAS_KEY == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.publicar) || startsWith(github.ref, 'refs/tags/v'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VER="$APP_VER"
           FILE="FunkVault-v$VER.apk"
           cp FunkVault-arm64.apk "$FILE"
-          NOTES="FunkVault v$VER para Android (arm64). Soporte .rar: $RAR_SUPPORT."
+          if [ -f .github/release-notes.md ]; then
+            cp .github/release-notes.md notes.md
+          else
+            echo "FunkVault v$VER para Android (arm64)." > notes.md
+          fi
           if gh release view "v$VER" > /dev/null 2>&1; then
             gh release upload "v$VER" "$FILE" --clobber
+            gh release edit "v$VER" --title "FunkVault v$VER" --notes-file notes.md --latest
           else
-            gh release create "v$VER" "$FILE" --title "FunkVault v$VER" --notes "$NOTES"
+            gh release create "v$VER" "$FILE" --title "FunkVault v$VER" --notes-file notes.md --latest
           fi

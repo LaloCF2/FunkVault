@@ -5,12 +5,13 @@
   import Icon from "./Icon.svelte";
   import { api, errorText, engineStyle, formatCount } from "../lib/api.js";
   import { toast } from "../lib/store.svelte.js";
-  import { findItem, loadCatalog, linkAction, hostLabel, shareId, KINDS, GAMA, LANGS } from "../lib/lalocf.js";
+  import { findItem, loadCatalog, linkAction, hostLabel, shareId, countDownload, KINDS, GAMA, LANGS } from "../lib/lalocf.js";
   import { downloadLink, jobFor } from "../lib/downloads.svelte.js";
   import { isFav, toggleFav } from "../lib/favorites.svelte.js";
   import Loader from "./Loader.svelte";
   import DownloadAnim from "./DownloadAnim.svelte";
   import { WEB } from "../lib/config.js";
+  import { thumb, fallback } from "../lib/img.js";
 
   let { id, onClose } = $props();
 
@@ -53,6 +54,8 @@
       if (other) replaceState("", { layer: "ports", id: other });
       return;
     }
+    // Igual que en la página: tocar descargar cuenta una descarga.
+    countDownload(item);
     if (action === "github") {
       downloadLink(d.link, item.title);
       return;
@@ -101,8 +104,8 @@
     <div class="skel line short"></div>
   {:else}
     <div class="gallery rise" class:logo={item.kind === "apk"}>
-      {#each item.images as img}
-        <img src={img} alt="" loading="lazy" />
+      {#each item.images as img, i}
+        <img src={thumb(img, 1000)} data-orig={img} alt="" loading={i ? "lazy" : "eager"} decoding="async" onerror={fallback} />
       {/each}
     </div>
 
