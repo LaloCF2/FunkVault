@@ -5,22 +5,27 @@
 
   let { id, size = 22, active = false } = $props();
 
+  // Se prueban en orden: si uno no carga, sigue el siguiente.
   const SRC = {
-    ports: "/sources/lalocf.webp",
-    gb: "https://www.google.com/s2/favicons?domain=gamebanana.com&sz=64",
-    swaggy: "https://www.google.com/s2/favicons?domain=swaggymods.com&sz=64",
+    ports: ["/sources/lalocf.webp"],
+    gb: ["https://www.google.com/s2/favicons?domain=gamebanana.com&sz=64", "/sources/gamebanana.png"],
+    swaggy: [
+      "https://www.google.com/s2/favicons?domain=swaggymods.com&sz=64",
+      "https://www.swaggymods.com/favicon.ico",
+      "https://www.swaggymods.com/brand/swaggy-mods-logo.png",
+    ],
   };
   const FALLBACK = { ports: "globe", gb: "grid", swaggy: "star", fav: "heart" };
 
-  let broken = $state(false);
-  let src = $derived(SRC[id]);
+  let tries = $state(0);
+  let src = $derived(SRC[id]?.[tries]);
 </script>
 
 {#if id === "fav"}
   <span class="logo icon" style:--s="{size}px"><Icon name={active ? "heartFill" : "heart"} size={size - 4} /></span>
-{:else if src && !broken}
+{:else if src}
   <span class="logo" class:active style:--s="{size}px">
-    <img {src} alt="" decoding="async" onerror={() => (broken = true)} />
+    <img {src} alt="" decoding="async" onerror={() => tries++} />
   </span>
 {:else}
   <span class="logo icon" style:--s="{size}px"><Icon name={FALLBACK[id] || "globe"} size={size - 4} /></span>
