@@ -113,6 +113,8 @@ pub fn run() {
             files::fs_search,
             files::fs_size,
             files::fs_apply_zip,
+            files::fs_zip_list,
+            files::fs_place,
             porter::case_check,
             porter::pc_check,
             porter::find_orphans,

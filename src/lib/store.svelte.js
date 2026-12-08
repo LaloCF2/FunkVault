@@ -14,6 +14,7 @@ export const SETTINGS_DEFAULTS = {
   showPorts: true,
   showGameBanana: true,
   showSwaggy: true,
+  downloadSlots: 2,
   swaggyNoWarn: false,
   // Avisar antes de bajar con datos móviles
   dataWarn: true,

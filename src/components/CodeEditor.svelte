@@ -10,6 +10,8 @@
   import Icon from "./Icon.svelte";
   import Loader from "./Loader.svelte";
   import Sheet from "./Sheet.svelte";
+  import { highlight, langOf } from "../lib/highlight.js";
+  import { load as loadKey, save as saveKey } from "../lib/api.js";
 
   let { path, onClose } = $props();
 
@@ -27,6 +29,39 @@
   let dirty = $derived(text !== original);
   let lines = $derived(text.split("\n").length);
   let cursorLine = $state(1);
+
+  // ---------- Colores ----------
+  let colors = $state(loadKey("edColors", true));
+  let hlEl = $state(null);
+  let lang = $derived(langOf(ext));
+  let html = $state("");
+  let stale = $state(false); // mientras escribes en archivos grandes, el texto se ve normal
+  let hlTimer;
+  const HL_MAX = 400_000;
+  let hlOn = $derived(colors && Boolean(lang) && text.length <= HL_MAX);
+
+  $effect(() => {
+    const t = text;
+    if (!hlOn) return;
+    clearTimeout(hlTimer);
+    if (t.length < 40_000) {
+      html = highlight(t, lang) || "";
+      stale = false;
+    } else {
+      stale = true;
+      hlTimer = setTimeout(() => {
+        html = highlight(t, lang) || "";
+        stale = false;
+        syncScroll();
+      }, 220);
+    }
+  });
+
+  function toggleColors() {
+    haptic();
+    colors = !colors;
+    saveKey("edColors", colors);
+  }
 
   function close() {
     if (dirty) {
@@ -50,6 +85,10 @@
 
   function syncScroll() {
     if (gutter && ta) gutter.scrollTop = ta.scrollTop;
+    if (hlEl && ta) {
+      hlEl.scrollTop = ta.scrollTop;
+      hlEl.scrollLeft = ta.scrollLeft;
+    }
   }
 
   function updateCursor() {
@@ -105,6 +144,62 @@
     ta.focus();
     ta.selectionStart = ta.selectionEnd = s + ins.length;
     updateCursor();
+  }
+
+  // ---------- Atajos de línea ----------
+  function lineRange() {
+    const s0 = ta.selectionStart;
+    const e0 = ta.selectionEnd;
+    const start = text.lastIndexOf("\n", s0 - 1) + 1;
+    let end = text.indexOf("\n", e0 > s0 && text[e0 - 1] === "\n" ? e0 - 1 : e0);
+    if (end < 0) end = text.length;
+    return [start, end];
+  }
+
+  const COMMENT = { lua: "--", hx: "//", glsl: "//" };
+
+  async function toggleComment() {
+    if (!ta || !COMMENT[lang]) return;
+    haptic();
+    const c = COMMENT[lang];
+    const [a, b] = lineRange();
+    const block = text.slice(a, b).split("\n");
+    const all = block.every((l) => !l.trim() || l.trimStart().startsWith(c));
+    const out = block.map((l) => {
+      if (!l.trim()) return l;
+      if (all) return l.replace(new RegExp(`^(\\s*)${c.replace(/[/-]/g, "\\$&")} ?`), "$1");
+      const ind = l.match(/^\s*/)[0];
+      return `${ind}${c} ${l.slice(ind.length)}`;
+    });
+    const joined = out.join("\n");
+    text = text.slice(0, a) + joined + text.slice(b);
+    await tick();
+    ta.focus();
+    ta.selectionStart = a;
+    ta.selectionEnd = a + joined.length;
+  }
+
+  async function duplicateLine() {
+    if (!ta) return;
+    haptic();
+    const [a, b] = lineRange();
+    const chunk = text.slice(a, b);
+    text = text.slice(0, b) + "\n" + chunk + text.slice(b);
+    await tick();
+    ta.focus();
+    ta.selectionStart = ta.selectionEnd = b + 1 + chunk.length;
+    updateCursor();
+  }
+
+  function formatJson() {
+    try {
+      const indent = /^\t/m.test(text) ? "\t" : 2;
+      text = JSON.stringify(JSON.parse(text), null, indent) + (text.endsWith("\n") ? "\n" : "");
+      haptic("confirm");
+      toast("JSON acomodado");
+    } catch (e) {
+      toast(`El JSON tiene un error: ${errorText(e)}`, "error");
+    }
   }
 
   // ---------- Buscar / reemplazar ----------
@@ -217,17 +312,24 @@
   {:else}
     <div class="code" style="--fs:{font}px">
       <pre class="gutter" bind:this={gutter} aria-hidden="true">{lineNumbers}</pre>
+      <div class="area">
+      {#if hlOn}
+        <pre class="hl" class:wrap class:stale bind:this={hlEl} aria-hidden="true">{@html html}</pre>
+      {/if}
       <textarea
         bind:this={ta}
         bind:value={text}
         class:wrap
+        class:colored={hlOn && !stale}
         spellcheck="false"
         autocapitalize="off"
         autocomplete="off"
         onscroll={syncScroll}
         onclick={updateCursor}
         onkeyup={updateCursor}
+        oninput={syncScroll}
       ></textarea>
+      </div>
     </div>
     <div class="keys no-ptr">
       {#each KEYS as k}<button onpointerdown={(e) => { e.preventDefault(); insert(k); }}>{k}</button>{/each}
@@ -237,6 +339,10 @@
       <button onclick={() => (font = Math.max(10, font - 1))} aria-label="Letra más chica">A−</button>
       <button onclick={() => (font = Math.min(22, font + 1))} aria-label="Letra más grande">A+</button>
       <button class:on={wrap} onclick={() => (wrap = !wrap)}><Icon name="tune" size={16} /> Ajustar</button>
+      {#if lang}<button class:on={colors} onclick={toggleColors}><Icon name="palette" size={16} /> Colores</button>{/if}
+      {#if COMMENT[lang]}<button onpointerdown={(e) => { e.preventDefault(); toggleComment(); }}><Icon name="code" size={16} /> Comentar</button>{/if}
+      <button onpointerdown={(e) => { e.preventDefault(); duplicateLine(); }}><Icon name="dupe" size={16} /> Duplicar línea</button>
+      {#if lang === "json"}<button onclick={formatJson}><Icon name="list" size={16} /> Acomodar</button>{/if}
       <button onclick={() => { text = original; toast("Cambios descartados"); }} disabled={!dirty}><Icon name="undo" size={16} /> Descartar</button>
     </div>
   {/if}
@@ -388,7 +494,95 @@
     min-width: 42px;
   }
 
+  .area {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+  }
+
+  .hl {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 10px 10px 40vh;
+    overflow: hidden;
+    pointer-events: none;
+    font: inherit;
+    tab-size: 4;
+    white-space: pre;
+    color: #e9e4ff;
+  }
+
+  .hl.wrap {
+    white-space: pre-wrap;
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+
+  .hl.stale {
+    visibility: hidden;
+  }
+
+  textarea.colored {
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+  }
+
+  textarea.colored::selection {
+    background: rgba(46, 230, 255, 0.3);
+    -webkit-text-fill-color: transparent;
+  }
+
+  .hl :global(.t-kw) {
+    color: #ff7ac6;
+    font-weight: 600;
+  }
+
+  .hl :global(.t-fn) {
+    color: #7dd3fc;
+  }
+
+  .hl :global(.t-type) {
+    color: #fbbf24;
+  }
+
+  .hl :global(.t-str) {
+    color: #a3e635;
+  }
+
+  .hl :global(.t-num) {
+    color: #fb923c;
+  }
+
+  .hl :global(.t-com) {
+    color: #6b6489;
+    font-style: italic;
+  }
+
+  .hl :global(.t-key) {
+    color: #c4b5fd;
+  }
+
+  .hl :global(.t-tag) {
+    color: #ff7ac6;
+  }
+
+  .hl :global(.t-attr) {
+    color: #7dd3fc;
+  }
+
+  .hl :global(.t-meta) {
+    color: #fbbf24;
+  }
+
+  .hl :global(.t-pun) {
+    color: #9b93c4;
+  }
+
   textarea {
+    position: relative;
+    z-index: 1;
     flex: 1;
     min-width: 0;
     margin: 0;

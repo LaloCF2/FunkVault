@@ -22,6 +22,16 @@ Si juegas mods en el celular ya sabes cómo es: bajas un zip, lo abres con un ge
 
 ---
 
+## Novedades de la 0.7.0
+
+- **Descargas mucho más rápidas:** hasta 8 conexiones por archivo que se reparten el trabajo hasta el final, y el Wi-Fi ya no se va a "ahorro de energía" mientras bajas.
+- **Siguen donde se quedaron:** si pausas, cancelas, se corta el internet o cierras la app, al tocar **Seguir** continúa con lo que ya llevaba. Si el archivo cambió en el servidor, empieza de cero solito (o tú eliges **Empezar de cero**).
+- **Varias descargas a la vez** (1, 2 o 3, tú eliges) e **historial** de lo que ya bajaste.
+- **Soporte para .rar.**
+- **FNF oficial (V-Slice): rayitas para ordenar mods.** El juego los carga por nombre, así que FunkVault les pone 01-, 02-… al inicio de la carpeta.
+- **Avisos de versiones nuevas:** vincula tus mods con su ficha de GameBanana (uno por uno o todos de una vez) y te aviso cuando los actualicen.
+- **Modo creador:** estadísticas de descargas de LaloCF Ports (total, semana, hoy y los últimos 14 días), colores en el editor de código (Lua, HScript, JSON, XML, shaders) con atajos para comentar, duplicar línea y acomodar JSON, y en el explorador: juntar archivos de varias carpetas para el Spritesheet Generator, elegir en qué herramienta abrirlos e **importar el resultado** reemplazando el original en su misma ruta (o con otro nombre). También ordenar, filtrar por tipo, carpetas fijadas, duplicar, copiar ruta y crear archivos.
+
 ## Novedades de la 0.6.0
 
 - **FNF oficial (V-Slice):** ya entra a sus mods usando la carpeta **Data Folder** del juego (sin root). Los activas, apagas, borras y renombras como en cualquier otra base.

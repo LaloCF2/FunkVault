@@ -346,10 +346,10 @@ pub fn png_size(head: &[u8]) -> Option<(u32, u32)> {
 /// Qué tan pesada es una imagen para un móvil.
 pub fn image_issue(w: u32, h: u32, size: u64) -> Option<(&'static str, String)> {
     if w > 8192 || h > 8192 {
-        return Some(("bad", format!("{w}×{h}: más de 8192 px, muchos móviles no la cargan")));
+        return Some(("bad", format!("{w}×{h}: más de 8192 px, muchos móviles no la cargan (lo ideal es hasta 4096 × 4096)")));
     }
     if w > 4096 || h > 4096 {
-        return Some(("warn", format!("{w}×{h}: más de 4096 px, puede fallar en gama baja")));
+        return Some(("warn", format!("{w}×{h}: pasa de 4096 × 4096, puede ser un poco pesada (hasta 4096 está bien)")));
     }
     if size > 6 * 1024 * 1024 {
         return Some(("warn", format!("{w}×{h} y {} MB: comprímela", size / (1024 * 1024))));

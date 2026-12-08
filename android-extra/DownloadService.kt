@@ -1,5 +1,6 @@
 package com.lalocf.funkvault
 
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -7,13 +8,17 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -26,6 +31,9 @@ import java.net.URL
 import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** Una descarga de la cola. */
@@ -38,6 +46,9 @@ class DownloadJob(
     /** Cookies y navegador con que se sacó el enlace (MediaFire con navegador invisible). */
     @Volatile var cookie: String? = null,
     @Volatile var userAgent: String? = null,
+    /** Enlace original (por si MediaFire/Drive lo cambian a uno temporal). */
+    val original: String = url,
+    val created: Long = System.currentTimeMillis(),
 ) {
     /** Ya se intentó sacar el enlace con el navegador invisible desde el servicio. */
     @Volatile var webTried: Boolean = false
@@ -57,19 +68,72 @@ class DownloadJob(
     @Volatile var partPath: String = ""
     /** Bytes por segundo (promedio de los últimos segundos). */
     @Volatile var speed: Long = 0
-    /** Enlace original (por si MediaFire/Drive lo cambian a uno temporal). */
-    val original: String = url
+    /** Conexiones abiertas ahora mismo (para mostrar "6 conexiones"). */
+    @Volatile var conns: Int = 0
     /** Página desde la que se llegó (MediaFire la pide como Referer). */
     @Volatile var referer: String? = null
-    val created: Long = System.currentTimeMillis()
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id); put("url", url); put("original", original); put("fileName", fileName ?: "")
+        put("title", title); put("destDir", destDir); put("cookie", cookie ?: ""); put("userAgent", userAgent ?: "")
+        put("referer", referer ?: ""); put("status", status); put("done", done); put("total", total)
+        put("path", path); put("name", name); put("error", error); put("partPath", partPath)
+        put("created", created); put("wifiOnly", wifiOnly); put("noSplit", noSplit)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): DownloadJob {
+            val j = DownloadJob(
+                id = o.getString("id"),
+                url = o.optString("url"),
+                fileName = o.optString("fileName").ifEmpty { null },
+                title = o.optString("title", "Mod"),
+                destDir = o.optString("destDir"),
+                cookie = o.optString("cookie").ifEmpty { null },
+                userAgent = o.optString("userAgent").ifEmpty { null },
+                original = o.optString("original").ifEmpty { o.optString("url") },
+                created = o.optLong("created", System.currentTimeMillis()),
+            )
+            j.referer = o.optString("referer").ifEmpty { null }
+            j.status = o.optString("status", "paused")
+            j.done = o.optLong("done")
+            j.total = o.optLong("total")
+            j.path = o.optString("path")
+            j.name = o.optString("name")
+            j.error = o.optString("error")
+            j.partPath = o.optString("partPath")
+            j.wifiOnly = o.optBoolean("wifiOnly")
+            j.noSplit = o.optBoolean("noSplit")
+            return j
+        }
+    }
 }
 
 private class PausedException : Exception("En pausa")
 
+/** El enlace temporal caducó (403/410): hay que volver a sacarlo de su página. */
+private class LinkExpired(val code: Int) : IOException("El enlace caducó ($code)")
+
+/** El servidor no deja pedir pedazos del archivo. */
+private class RangesRefused : IOException("El servidor no dejó continuar")
+
+/** El archivo del servidor ya no es el mismo (otro tamaño): se empieza de cero. */
+private class FileChanged : IOException("El archivo cambió en el servidor")
+
+/** Un pedazo del archivo que baja una conexión. */
+private class Seg(var start: Long, var end: Long, var flushed: Long = 0) {
+    /** Bytes leídos que todavía no se escriben al archivo. */
+    var pending: Long = 0
+    var owned: Boolean = false
+    fun pos() = start + flushed + pending
+    fun left() = end - pos() + 1
+    fun complete() = start + flushed > end
+}
+
 /**
  * Servicio en primer plano: descarga en segundo plano aunque salgas de la app,
- * una descarga a la vez, con notificación de progreso.
- * Se puede pausar, reanudar y reintentar (continúa donde se quedó si el servidor lo permite).
+ * varias a la vez, con notificación de progreso.
+ * Se puede pausar, cancelar y reintentar: continúa donde se quedó aunque cierres la app.
  */
 class DownloadService : Service() {
 
@@ -80,14 +144,22 @@ class DownloadService : Service() {
         const val EXTRA_OPEN = "fv_open_path"
 
         /** Desde este tamaño se baja en varias partes a la vez. */
-        private const val SPLIT_MIN = 4L * 1048576
+        private const val SPLIT_MIN = 1L * 1048576
+        /** Una conexión libre le quita la mitad a otra si a esa le falta al menos esto. */
+        private const val STEAL_MIN = 768L * 1024
 
         private const val UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
         val jobs = ConcurrentHashMap<String, DownloadJob>()
         private val queue = ConcurrentLinkedQueue<DownloadJob>()
-        @Volatile private var worker: Thread? = null
+        private val lock = Any()
+        private val running = AtomicInteger(0)
+        @Volatile private var appCtx: Context? = null
+        @Volatile private var restored = false
+
+        /** Cuántas descargas a la vez (se cambia en Ajustes). */
+        @Volatile var slots: Int = 2
 
         init {
             // MediaFire (y a veces Drive) ponen una cookie y redirigen a la misma página:
@@ -98,26 +170,86 @@ class DownloadService : Service() {
         }
 
         private fun start(ctx: Context) {
+            appCtx = ctx.applicationContext
             val intent = Intent(ctx, DownloadService::class.java)
             ContextCompat.startForegroundService(ctx, intent)
         }
 
+        // ---------- Guardar la lista (para seguir aunque se cierre la app) ----------
+
+        private fun stateFile(ctx: Context) = File(ctx.filesDir, "descargas.json")
+
+        fun persist() {
+            val ctx = appCtx ?: return
+            try {
+                val arr = JSONArray()
+                for (j in jobs.values.sortedBy { it.created }) {
+                    if (j.status == "done") continue
+                    arr.put(j.toJson())
+                }
+                val f = stateFile(ctx)
+                val tmp = File(f.path + ".tmp")
+                tmp.writeText(arr.toString())
+                tmp.renameTo(f)
+            } catch (e: Exception) { }
+        }
+
+        /** Al abrir la app: las descargas que iban quedan en pausa, listas para seguir. */
+        fun restore(ctx: Context) {
+            appCtx = ctx.applicationContext
+            if (restored) return
+            restored = true
+            try {
+                val f = stateFile(ctx)
+                if (!f.exists()) return
+                val arr = JSONArray(f.readText())
+                for (i in 0 until arr.length()) {
+                    val j = DownloadJob.fromJson(arr.getJSONObject(i))
+                    if (jobs.containsKey(j.id)) continue
+                    if (j.status == "running" || j.status == "queued" || j.status == "waiting") j.status = "paused"
+                    j.done = savedBytes(j)
+                    jobs[j.id] = j
+                }
+            } catch (e: Exception) { }
+        }
+
+        /** Cuánto lleva bajado una descarga a medias (según lo que hay en el celular). */
+        private fun savedBytes(j: DownloadJob): Long {
+            if (j.partPath.isEmpty()) return 0
+            val part = File(j.partPath)
+            if (!part.exists()) return 0
+            val seg = File(j.partPath + ".seg")
+            if (seg.exists()) {
+                return try {
+                    seg.readText().trim().split(';').sumOf { it.split(',')[2].trim().toLong() }
+                } catch (e: Exception) { 0 }
+            }
+            return part.length()
+        }
+
+        private fun dropPartFiles(path: String) {
+            if (path.isEmpty()) return
+            File(path).delete()
+            File("$path.seg").delete()
+        }
+
         fun enqueue(ctx: Context, job: DownloadJob) {
+            restore(ctx)
             jobs[job.id] = job
             queue.add(job)
+            persist()
             start(ctx)
         }
 
+        /** Cancelar: se para, pero lo bajado se guarda por si le das Reintentar. */
         fun cancel(id: String) {
             jobs[id]?.let {
                 it.cancelled = true
-                if (it.status == "queued" || it.status == "paused" || it.status == "error") {
-                    it.status = "cancelled"
-                    if (it.partPath.isNotEmpty()) {
-                        File(it.partPath).delete()
-                        File(it.partPath + ".seg").delete()
-                    }
+                if (it.status == "queued" || it.status == "paused" || it.status == "error" || it.status == "waiting") {
+                    queue.remove(it)
+                    if (it.status != "waiting") it.status = "cancelled"
                 }
+                persist()
             }
         }
 
@@ -130,6 +262,7 @@ class DownloadService : Service() {
                         it.status = "paused"
                     }
                 }
+                persist()
             }
         }
 
@@ -137,30 +270,72 @@ class DownloadService : Service() {
         fun now(ctx: Context, id: String) {
             val j = jobs[id] ?: return
             j.wifiOnly = false
-            if (j.status == "paused" || j.status == "error") resume(ctx, id)
+            if (j.status == "paused" || j.status == "error" || j.status == "cancelled") resume(ctx, id)
         }
 
-        /** Reanudar una pausada o reintentar una que falló. */
+        /** Reanudar una pausada o reintentar una que falló o se canceló: sigue donde se quedó. */
         fun resume(ctx: Context, id: String) {
+            restore(ctx)
             val j = jobs[id] ?: return
-            if (j.status != "paused" && j.status != "error") return
+            if (j.status != "paused" && j.status != "error" && j.status != "cancelled") return
             j.pauseRequested = false
             j.cancelled = false
             j.error = ""
+            j.webTried = false
             j.status = "queued"
             if (!queue.contains(j)) queue.add(j)
+            persist()
             start(ctx)
         }
 
+        /** Empezar de cero (borra lo que llevaba). */
+        fun restart(ctx: Context, id: String) {
+            restore(ctx)
+            val j = jobs[id] ?: return
+            if (j.status == "running" || j.status == "waiting") return
+            dropPartFiles(j.partPath)
+            j.partPath = ""
+            j.done = 0
+            j.total = 0
+            j.noSplit = false
+            j.url = j.original
+            j.status = "error"
+            resume(ctx, id)
+        }
+
+        /** Quitar de la lista y borrar lo que llevaba. */
+        fun discard(id: String) {
+            val j = jobs[id] ?: return
+            if (j.status == "running" || j.status == "waiting") {
+                j.cancelled = true
+                return
+            }
+            queue.remove(j)
+            if (j.status != "done") dropPartFiles(j.partPath)
+            jobs.remove(id)
+            persist()
+        }
+
+        /** Limpiar terminadas: las fallidas y canceladas borran lo que llevaban. */
         fun clearFinished() {
+            for (j in jobs.values.toList()) {
+                if (j.status == "error" || j.status == "cancelled") dropPartFiles(j.partPath)
+            }
             jobs.values.removeAll { it.status == "done" || it.status == "error" || it.status == "cancelled" }
+            persist()
         }
     }
+
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wifiLock2: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var lastNotify = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        appCtx = applicationContext
         createChannels(this)
     }
 
@@ -171,12 +346,76 @@ class DownloadService : Service() {
         } else {
             startForeground(ONGOING_ID, notif)
         }
-        synchronized(DownloadService::class.java) {
-            if (worker?.isAlive != true) {
-                worker = Thread { runQueue() }.also { it.start() }
+        synchronized(lock) {
+            holdLocks()
+            val want = slots.coerceIn(1, 4)
+            while (running.get() < want && queue.isNotEmpty()) {
+                running.incrementAndGet()
+                Thread { worker() }.start()
             }
+            if (running.get() == 0) stopAll()
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Sin esto, con la pantalla apagada el Wi-Fi se va a "ahorro de energía"
+     * y la descarga se arrastra.
+     */
+    @SuppressLint("WakelockTimeout")
+    private fun holdLocks() {
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "FunkVault:descargas").apply { setReferenceCounted(false); acquire() }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    wifiLock2 = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "FunkVault:rapido").apply { setReferenceCounted(false); acquire() }
+                }
+            }
+        } catch (e: Exception) { }
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FunkVault:descargas").apply { setReferenceCounted(false); acquire() }
+            }
+        } catch (e: Exception) { }
+    }
+
+    private fun releaseLocks() {
+        try { wifiLock?.release() } catch (e: Exception) { }
+        try { wifiLock2?.release() } catch (e: Exception) { }
+        wifiLock2 = null
+        try { wakeLock?.release() } catch (e: Exception) { }
+        wifiLock = null
+        wakeLock = null
+    }
+
+    private fun stopAll() {
+        releaseLocks()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
+    }
+
+    private fun worker() {
+        try {
+            runQueue()
+        } finally {
+            synchronized(lock) {
+                if (running.decrementAndGet() == 0) {
+                    if (queue.isEmpty()) stopAll()
+                    else {
+                        running.incrementAndGet()
+                        Thread { worker() }.start()
+                    }
+                }
+            }
+        }
     }
 
     private fun runQueue() {
@@ -184,29 +423,32 @@ class DownloadService : Service() {
             val job = queue.poll() ?: break
             if (job.cancelled) {
                 job.status = "cancelled"
+                persist()
                 continue
             }
             if (job.status == "paused") continue
             if (job.wifiOnly && !waitForWifi(job)) {
                 if (job.cancelled) job.status = "cancelled"
+                persist()
                 continue
             }
             job.status = "running"
             job.speed = 0
+            persist()
             var tries = 0
             while (true) {
                 try {
                     download(job)
                     break
                 } catch (p: PausedException) {
-                    job.status = "paused"
+                    job.status = if (job.cancelled) "cancelled" else "paused"
                     job.pauseRequested = false
                     break
                 } catch (e: IOException) {
-                    // Se cortó el internet: hasta 3 reintentos solitos, continuando donde iba.
-                    if (!job.cancelled && tries < 3) {
+                    // Se cortó el internet: unos reintentos solitos, continuando donde iba.
+                    if (!job.cancelled && !job.pauseRequested && tries < 4) {
                         tries++
-                        Thread.sleep(1500L * tries)
+                        try { Thread.sleep(1500L * tries) } catch (i: InterruptedException) { }
                         continue
                     }
                     fail(job, e)
@@ -217,15 +459,10 @@ class DownloadService : Service() {
                 }
             }
             job.speed = 0
+            job.conns = 0
+            persist()
             notifyFinished(job)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
-        stopSelf()
     }
 
     private fun metered(): Boolean = try {
@@ -264,11 +501,10 @@ class DownloadService : Service() {
         return true
     }
 
+    /** Falló o se canceló: lo bajado se queda guardado para Reintentar. */
     private fun fail(job: DownloadJob, e: Exception) {
         job.status = if (job.cancelled) "cancelled" else "error"
-        job.error = e.message ?: "Error desconocido"
-        // Si se canceló se borra lo descargado; si falló se guarda para poder reintentar.
-        if (job.cancelled) dropPart(job.partPath)
+        job.error = if (job.cancelled) "" else (e.message ?: "Error desconocido")
     }
 
     // ---------- Conexión ----------
@@ -279,7 +515,7 @@ class DownloadService : Service() {
             val c = URL(url).openConnection() as HttpURLConnection
             c.instanceFollowRedirects = false
             c.connectTimeout = 20000
-            c.readTimeout = 60000
+            c.readTimeout = 45000
             c.setRequestProperty("User-Agent", job?.userAgent?.takeIf { it.isNotBlank() } ?: UA)
             if (job != null && url.contains("mediafire.com")) {
                 // Las mismas cookies que tiene el navegador invisible (como Chrome).
@@ -289,6 +525,8 @@ class DownloadService : Service() {
             }
             c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/octet-stream,*/*;q=0.8")
             c.setRequestProperty("Accept-Language", "es-MX,es;q=0.9,en;q=0.8")
+            // Sin comprimir: los .zip ya vienen comprimidos y así los pedazos cuadran.
+            c.setRequestProperty("Accept-Encoding", "identity")
             if (referer != null) c.setRequestProperty("Referer", referer)
             if (to >= 0) c.setRequestProperty("Range", "bytes=$from-$to")
             else if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
@@ -438,13 +676,6 @@ class DownloadService : Service() {
 
     // ---------- Descarga ----------
 
-    private fun segFile(part: File) = File(part.path + ".seg")
-
-    private fun dropPart(path: String) {
-        if (path.isEmpty()) return
-        File(path).delete()
-        File("$path.seg").delete()
-    }
 
     /**
      * MediaFire nos regresó a su página: sacamos el enlace con el navegador invisible
@@ -465,8 +696,29 @@ class DownloadService : Service() {
         return true
     }
 
+    private fun segFile(part: File) = File(part.path + ".seg")
+
+    private fun dropPart(path: String) = dropPartFiles(path)
+
+    /** Total que dice el servidor en Content-Range ("bytes 0-99/1234" → 1234). */
+    private fun rangeTotal(c: HttpURLConnection): Long? =
+        (c.getHeaderField("Content-Range") ?: "").substringAfter('/', "").trim().toLongOrNull()
+
+    private fun rangeStart(c: HttpURLConnection): Long? =
+        (c.getHeaderField("Content-Range") ?: "").substringAfter("bytes ", "").substringBefore('-').trim().toLongOrNull()
+
+    /** Cuántas conexiones usar según el tamaño. */
+    private fun connCount(total: Long): Int {
+        val n = when {
+            total >= 48L * 1048576 -> 8
+            total >= 12L * 1048576 -> 6
+            else -> 4
+        }
+        return n.coerceAtMost((total / (512L * 1024)).toInt().coerceAtLeast(1))
+    }
+
     private fun download(job: DownloadJob, attempt: Int = 0) {
-        if (attempt > 4) throw Exception("El enlace abrió una página web en vez del archivo. Descárgalo desde el navegador y ábrelo con FunkVault.")
+        if (attempt > 5) throw Exception("El enlace abrió una página web en vez del archivo. Descárgalo desde el navegador y ábrelo con FunkVault.")
 
         // MediaFire: primero sacamos el enlace real de la página.
         if (isMediafirePage(job.url)) {
@@ -477,9 +729,27 @@ class DownloadService : Service() {
 
         // Continuar una descarga que iba en partes.
         if (part0 != null && segFile(part0).exists()) {
-            val segs = if (!job.noSplit && job.total > 0 && part0.exists()) loadSegs(segFile(part0), job.total) else null
+            val segs = if (job.total > 0 && part0.exists()) loadSegs(segFile(part0), job.total) else null
             if (segs != null) {
-                parallel(job, part0, segs)
+                try {
+                    parallel(job, part0, segs, null)
+                } catch (e: LinkExpired) {
+                    // El enlace temporal caducó: sacamos uno nuevo y seguimos donde iba.
+                    if (isMediafirePage(job.original) || job.original.contains("drive.google") || job.original.contains("drive.usercontent")) {
+                        job.url = job.original
+                        return download(job, attempt + 1)
+                    }
+                    throw Exception("El enlace ya no responde (${e.code}). Lo bajado se guardó: vuelve a intentar más tarde o empieza de cero.")
+                } catch (e: RangesRefused) {
+                    // El servidor ya no deja continuar: empezamos de cero.
+                    dropPart(part0.path)
+                    job.partPath = ""
+                    return download(job, attempt + 1)
+                } catch (e: FileChanged) {
+                    dropPart(part0.path)
+                    job.partPath = ""
+                    return download(job, attempt + 1)
+                }
                 finish(job, part0)
                 return
             }
@@ -491,19 +761,25 @@ class DownloadService : Service() {
         val c = open(job.url, job.referer, resumeFrom, job)
         val code = c.responseCode
         if (code == 416 && part0 != null) {
-            // El servidor dice que ya está todo.
             c.disconnect()
-            finish(job, part0)
-            return
+            // El servidor dice que ya está todo (si cuadra el tamaño).
+            if (job.total > 0 && part0.length() == job.total) {
+                finish(job, part0)
+                return
+            }
+            dropPart(part0.path)
+            job.partPath = ""
+            return download(job, attempt + 1)
         }
         if (code >= 400) {
             c.disconnect()
             // Los enlaces temporales de MediaFire caducan: volvemos a sacar uno nuevo.
-            if ((code == 403 || code == 410) && isMediafirePage(job.original) && attempt < 2) {
+            if ((code == 403 || code == 410) && isMediafirePage(job.original) && attempt < 3) {
                 job.url = job.original
                 return download(job, attempt + 1)
             }
             if ((code == 403 || code == 410) && mediafireByWeb(job)) return download(job, attempt + 1)
+            if (code == 429 || code >= 500) throw IOException("El servidor está ocupado ($code)")
             throw Exception("El servidor respondió $code")
         }
         val type = c.contentType ?: ""
@@ -539,14 +815,22 @@ class DownloadService : Service() {
             )
         }
 
-        val resuming = code == 206 && resumeFrom > 0 && part0 != null
+        var resuming = code == 206 && resumeFrom > 0 && part0 != null
+        if (resuming) {
+            val full = rangeTotal(c)
+            // Otro archivo u otro tamaño: no se puede pegar a lo que llevaba.
+            if ((job.total > 0 && full != null && full != job.total) || (rangeStart(c) ?: resumeFrom) != resumeFrom) {
+                c.disconnect()
+                dropPart(part0!!.path)
+                job.partPath = ""
+                return download(job, attempt + 1)
+            }
+        }
         val part: File
         if (resuming) {
             part = part0!!
             job.done = resumeFrom
-            val range = c.getHeaderField("Content-Range") ?: ""
-            val full = range.substringAfter('/', "").toLongOrNull()
-            job.total = full ?: (resumeFrom + c.contentLengthLong.coerceAtLeast(0))
+            job.total = rangeTotal(c) ?: (resumeFrom + c.contentLengthLong.coerceAtLeast(0))
         } else {
             // Empezamos de cero (el servidor no deja continuar o es la primera vez).
             part0?.let { dropPart(it.path) }
@@ -565,29 +849,37 @@ class DownloadService : Service() {
             job.name = out.name
             job.path = out.absolutePath
             job.done = 0
-            job.total = c.contentLengthLong.coerceAtLeast(0)
+            job.total = if (code == 206) (rangeTotal(c) ?: c.contentLengthLong.coerceAtLeast(0)) else c.contentLengthLong.coerceAtLeast(0)
         }
+        persist()
 
-        // Archivo grande y el servidor deja pedir pedazos: varias conexiones a la vez
-        // (como hace Chrome). Así una conexión lenta no frena toda la descarga.
-        val ranges = (c.getHeaderField("Accept-Ranges") ?: "").contains("bytes", ignoreCase = true)
-        if (!resuming && code == 200 && ranges && job.total >= SPLIT_MIN && !job.noSplit) {
+        // Archivo de más de 1 MB: varias conexiones a la vez (como hace Chrome).
+        // Esta primera conexión no se tira: baja el primer pedazo (y sigue si las demás no pueden).
+        if (!resuming && (code == 200 || (code == 206 && resumeFrom == 0L)) && job.total >= SPLIT_MIN && !job.noSplit) {
             job.url = c.url.toString()
-            c.disconnect()
-            parallel(job, part, splitSegs(job.total))
+            val segs = splitSegs(job.total)
+            try {
+                parallel(job, part, segs, c)
+            } catch (e: FileChanged) {
+                dropPart(part.path)
+                job.partPath = ""
+                return download(job, attempt + 1)
+            }
             finish(job, part)
             return
         }
 
+        // De corrido (archivos chicos o sin tamaño conocido).
+        job.conns = 1
         var lastUpdate = 0L
         var speedMark = System.currentTimeMillis()
         var speedBytes = 0L
         try {
             c.inputStream.use { input ->
-                FileOutputStream(part, resuming).use { output ->
-                    val buf = ByteArray(256 * 1024)
+                BufferedOutputStream(FileOutputStream(part, resuming), 512 * 1024).use { output ->
+                    val buf = ByteArray(64 * 1024)
                     while (true) {
-                        if (job.cancelled) throw Exception("Descarga cancelada")
+                        if (job.cancelled) throw PausedException()
                         if (job.pauseRequested) throw PausedException()
                         val r = input.read(buf)
                         if (r < 0) break
@@ -601,7 +893,7 @@ class DownloadService : Service() {
                             speedMark = now
                             speedBytes = 0
                         }
-                        if (now - lastUpdate > 600) {
+                        if (now - lastUpdate > 800) {
                             lastUpdate = now
                             updateProgress(job)
                         }
@@ -617,80 +909,146 @@ class DownloadService : Service() {
 
     // ---------- Descarga en partes ----------
 
-    /** Error de una parte que no vale la pena reintentar con la misma conexión. */
-    private class SplitRefused(msg: String) : IOException(msg)
-
-    private fun splitSegs(total: Long): Array<LongArray> {
-        val n = when {
-            total >= 96L * 1048576 -> 6
-            total >= 24L * 1048576 -> 5
-            else -> 4
-        }
+    private fun splitSegs(total: Long): MutableList<Seg> {
+        val n = connCount(total)
         val size = total / n
-        return Array(n) { i ->
+        return MutableList(n) { i ->
             val start = i * size
             val end = if (i == n - 1) total - 1 else start + size - 1
-            longArrayOf(start, end, 0L)
+            Seg(start, end)
         }
     }
 
-    private fun saveSegs(f: File, segs: Array<LongArray>) {
+    private fun saveSegs(f: File, segs: List<Seg>) {
         try {
-            f.writeText(segs.joinToString(";") { "${it[0]},${it[1]},${it[2]}" })
+            val txt = synchronized(segs) { segs.sortedBy { it.start }.joinToString(";") { "${it.start},${it.end},${it.flushed}" } }
+            val tmp = File(f.path + ".tmp")
+            tmp.writeText(txt)
+            tmp.renameTo(f)
         } catch (e: Exception) { }
     }
 
-    private fun loadSegs(f: File, total: Long): Array<LongArray>? = try {
+    /** Lee los pedazos guardados; null si no cuadran (entonces se empieza de cero). */
+    private fun loadSegs(f: File, total: Long): MutableList<Seg>? = try {
         val segs = f.readText().trim().split(';').map { p ->
             val v = p.split(',').map { it.trim().toLong() }
-            longArrayOf(v[0], v[1], v[2])
-        }.toTypedArray()
-        if (segs.isEmpty() || segs.last()[1] != total - 1) null else segs
+            Seg(v[0], v[1], v[2].coerceIn(0, v[1] - v[0] + 1))
+        }.sortedBy { it.start }.toMutableList()
+        var ok = segs.isNotEmpty() && segs.first().start == 0L && segs.last().end == total - 1
+        for (i in 1 until segs.size) if (segs[i].start != segs[i - 1].end + 1) ok = false
+        if (ok) segs else null
     } catch (e: Exception) {
         null
     }
 
-    private fun parallel(job: DownloadJob, part: File, segs: Array<LongArray>) {
+    /**
+     * Baja el archivo con varias conexiones. Cuando una termina su pedazo, le quita
+     * la mitad al pedazo más grande que falte, así todas trabajan hasta el final.
+     * first: conexión ya abierta desde el byte 0 (si la hay).
+     */
+    private fun parallel(job: DownloadJob, part: File, segs: MutableList<Seg>, first: HttpURLConnection?) {
         val sf = segFile(part)
         RandomAccessFile(part, "rw").use { if (it.length() != job.total) it.setLength(job.total) }
         job.partPath = part.absolutePath
         saveSegs(sf, segs)
+        persist()
+
         val failure = AtomicReference<Exception?>(null)
+        val anyOk = AtomicBoolean(first != null)
+        val expired = AtomicInteger(0)
+        val refused = AtomicInteger(0)
+        val live = AtomicLong(segs.sumOf { it.flushed })
+        val active = AtomicInteger(0)
         val url = job.url
         val referer = job.referer
-        val workers = segs.filter { it[0] + it[2] <= it[1] }.map { seg ->
-            Thread {
-                var tries = 0
-                while (failure.get() == null) {
-                    try {
-                        pullSegment(job, part, url, referer, seg, failure)
-                        break
-                    } catch (e: SplitRefused) {
-                        failure.compareAndSet(null, e)
-                        break
-                    } catch (e: IOException) {
-                        if (tries < 4 && !job.cancelled && !job.pauseRequested && failure.get() == null) {
-                            tries++
-                            try { Thread.sleep(800L * tries) } catch (i: InterruptedException) { }
-                            continue
-                        }
-                        failure.compareAndSet(null, e)
-                        break
-                    } catch (e: Exception) {
-                        failure.compareAndSet(null, e)
-                        break
-                    }
-                }
-            }.also { it.start() }
+
+        fun claim(): Seg? = synchronized(segs) {
+            segs.firstOrNull { !it.owned && !it.complete() && it.pending == 0L }?.let {
+                it.owned = true
+                return@synchronized it
+            }
+            // Robar: la mitad de lo que le falta al pedazo más grande.
+            val big = segs.filter { it.owned }.maxByOrNull { it.left() } ?: return@synchronized null
+            if (big.left() < STEAL_MIN * 2) return@synchronized null
+            val mid = big.pos() + big.left() / 2
+            val n = Seg(mid, big.end)
+            big.end = mid - 1
+            n.owned = true
+            segs.add(n)
+            n
         }
+
+        fun runWorker(startSeg: Seg?, conn: HttpURLConnection?) {
+            var seg: Seg? = startSeg
+            var c = conn
+            try {
+                while (failure.get() == null) {
+                    val s = seg ?: claim() ?: break
+                    var tries = 0
+                    while (true) {
+                        try {
+                            pullSegment(job, part, url, referer, s, segs, c, anyOk, live, failure)
+                            break
+                        } catch (e: RangesRefused) {
+                            // Esta conexión no pudo (límite de conexiones o sin partes): la soltamos.
+                            refused.incrementAndGet()
+                            synchronized(segs) { s.owned = false }
+                            return
+                        } catch (e: LinkExpired) {
+                            expired.incrementAndGet()
+                            synchronized(segs) { s.owned = false }
+                            return
+                        } catch (e: FileChanged) {
+                            failure.compareAndSet(null, e)
+                            return
+                        } catch (e: PausedException) {
+                            failure.compareAndSet(null, e)
+                            return
+                        } catch (e: IOException) {
+                            c = null
+                            if (tries < 5 && !job.cancelled && !job.pauseRequested && failure.get() == null) {
+                                tries++
+                                try { Thread.sleep(700L * tries) } catch (i: InterruptedException) { }
+                                continue
+                            }
+                            synchronized(segs) { s.owned = false }
+                            return
+                        } catch (e: Exception) {
+                            failure.compareAndSet(null, e)
+                            return
+                        } finally {
+                            c = null
+                        }
+                    }
+                    synchronized(segs) { s.owned = false }
+                    seg = null
+                }
+            } finally {
+                active.decrementAndGet()
+            }
+        }
+
+        val threads = mutableListOf<Thread>()
+        val firstSeg: Seg? = if (first != null) synchronized(segs) { segs.first().also { it.owned = true } } else null
+        val n = connCount(job.total).coerceAtLeast(1)
+        for (i in 0 until n) {
+            active.incrementAndGet()
+            val t = if (i == 0 && first != null) Thread { runWorker(firstSeg, first) } else Thread { runWorker(null, null) }
+            threads.add(t)
+            t.start()
+            // Un poquito de espacio entre conexiones para no parecer ataque.
+            if (i < n - 1) try { Thread.sleep(60) } catch (e: InterruptedException) { }
+        }
+
         var lastSave = 0L
         var mark = System.currentTimeMillis()
-        var markDone = segs.sumOf { it[2] }
+        var markDone = live.get()
         job.done = markDone
-        while (workers.any { it.isAlive }) {
-            try { Thread.sleep(350) } catch (i: InterruptedException) { }
+        while (threads.any { it.isAlive }) {
+            try { Thread.sleep(300) } catch (i: InterruptedException) { }
             val now = System.currentTimeMillis()
-            job.done = segs.sumOf { it[2] }
+            job.done = live.get().coerceAtMost(job.total)
+            job.conns = active.get()
             if (now - mark >= 1000) {
                 val inst = (job.done - markDone) * 1000 / (now - mark)
                 job.speed = if (job.speed == 0L) inst else (job.speed * 2 + inst) / 3
@@ -702,48 +1060,100 @@ class DownloadService : Service() {
                 lastSave = now
                 saveSegs(sf, segs)
             }
+            // Si todas las conexiones se fueron y queda algo sin dueño, una nueva lo intenta.
+            if (failure.get() == null && active.get() == 0 && anyOk.get() && synchronized(segs) { segs.any { !it.complete() } }) {
+                break
+            }
         }
-        job.done = segs.sumOf { it[2] }
+        threads.forEach { it.join(3000) }
+        job.done = synchronized(segs) { segs.sumOf { it.flushed } }
+        job.conns = 0
         saveSegs(sf, segs)
+        persist()
         failure.get()?.let { throw it }
-        if (segs.any { it[0] + it[2] <= it[1] }) throw IOException("La descarga se cortó")
+        if (synchronized(segs) { segs.any { !it.complete() } }) {
+            if (!anyOk.get()) {
+                if (expired.get() > 0) throw LinkExpired(403)
+                throw RangesRefused()
+            }
+            throw IOException("La descarga se cortó")
+        }
         sf.delete()
     }
 
     private fun pullSegment(
-        job: DownloadJob, part: File, url: String, referer: String?, seg: LongArray,
-        failure: AtomicReference<Exception?>,
+        job: DownloadJob, part: File, url: String, referer: String?, seg: Seg, segs: MutableList<Seg>,
+        conn: HttpURLConnection?, anyOk: AtomicBoolean, live: AtomicLong, failure: AtomicReference<Exception?>,
     ) {
-        val from = seg[0] + seg[2]
-        if (from > seg[1]) return
-        val c = open(url, referer, from, job, seg[1])
+        val from = synchronized(segs) { seg.pos() }
+        if (synchronized(segs) { seg.left() } <= 0) return
+        // La primera conexión viene desde el byte 0 y puede seguir con los pedazos que nadie tomó.
+        val sequential = conn != null
+        val c = conn ?: open(url, referer, from, job, synchronized(segs) { seg.end })
         try {
-            val code = c.responseCode
-            if (code != 206 || (c.contentType ?: "").startsWith("text/html")) {
-                // El servidor no quiere partes (o el enlace caducó): se baja de corrido.
-                job.noSplit = true
-                if (code in 400..499 && isMediafirePage(job.original)) job.url = job.original
-                if (code >= 500) throw IOException("El servidor respondió $code")
-                throw SplitRefused("El servidor no dejó bajar en partes")
+            if (!sequential) {
+                val code = c.responseCode
+                if (code == 403 || code == 410 || code == 404) throw LinkExpired(code)
+                if (code != 206 || (c.contentType ?: "").startsWith("text/html")) throw RangesRefused()
+                if ((rangeStart(c) ?: from) != from) throw RangesRefused()
+                val t = rangeTotal(c)
+                if (t != null && t != job.total) throw FileChanged()
+                anyOk.set(true)
             }
             RandomAccessFile(part, "rw").use { raf ->
-                raf.seek(from)
                 c.inputStream.use { input ->
-                    val buf = ByteArray(128 * 1024)
-                    while (true) {
-                        if (job.cancelled) throw Exception("Descarga cancelada")
-                        if (job.pauseRequested) throw PausedException()
-                        if (failure.get() != null) return
-                        val left = seg[1] - (seg[0] + seg[2]) + 1
-                        if (left <= 0) break
-                        val r = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                        if (r < 0) break
-                        raf.write(buf, 0, r)
-                        seg[2] = seg[2] + r.toLong()
+                    val buf = ByteArray(64 * 1024)
+                    val acc = ByteArray(512 * 1024)
+                    var accLen = 0
+                    fun flush() {
+                        if (accLen == 0) return
+                        val at = synchronized(segs) { seg.start + seg.flushed }
+                        raf.seek(at)
+                        raf.write(acc, 0, accLen)
+                        synchronized(segs) {
+                            seg.flushed += accLen.toLong()
+                            seg.pending -= accLen.toLong()
+                        }
+                        accLen = 0
+                    }
+                    try {
+                        while (true) {
+                            if (job.cancelled || job.pauseRequested) throw PausedException()
+                            if (failure.get() != null) return
+                            var want = synchronized(segs) { seg.left() }
+                            if (want <= 0 && sequential) {
+                                // Seguimos con el siguiente pedazo si nadie lo ha empezado.
+                                flush()
+                                want = synchronized(segs) {
+                                    val next = segs.firstOrNull { it.start == seg.end + 1 }
+                                    if (next != null && !next.owned && next.flushed == 0L && next.pending == 0L) {
+                                        seg.end = next.end
+                                        segs.remove(next)
+                                    }
+                                    seg.left()
+                                }
+                            }
+                            if (want <= 0) break
+                            val r = input.read(buf, 0, minOf(buf.size.toLong(), want).toInt())
+                            if (r < 0) break
+                            val take = synchronized(segs) {
+                                val t = minOf(r.toLong(), seg.left()).toInt()
+                                seg.pending += t.toLong()
+                                t
+                            }
+                            if (take <= 0) break
+                            if (accLen + take > acc.size) flush()
+                            System.arraycopy(buf, 0, acc, accLen, take)
+                            accLen += take
+                            live.addAndGet(take.toLong())
+                            if (take < r) break
+                        }
+                    } finally {
+                        flush()
                     }
                 }
             }
-            if (seg[0] + seg[2] <= seg[1]) throw IOException("Una parte se cortó")
+            if (synchronized(segs) { seg.left() } > 0) throw IOException("Una parte se cortó")
         } finally {
             c.disconnect()
         }
@@ -755,9 +1165,11 @@ class DownloadService : Service() {
             part.copyTo(out, overwrite = true)
             part.delete()
         }
+        segFile(part).delete()
         job.partPath = ""
         if (job.total <= 0) job.total = job.done
         job.status = "done"
+        persist()
     }
 
     // ---------- Notificaciones ----------
@@ -790,11 +1202,22 @@ class DownloadService : Service() {
     private fun mb(b: Long): String = String.format("%.1f MB", b / 1048576.0)
 
     private fun updateProgress(job: DownloadJob) {
+        val now = System.currentTimeMillis()
+        if (now - lastNotify < 900) return
+        lastNotify = now
+        val run = jobs.values.filter { it.status == "running" }
         val pending = jobs.values.count { it.status == "queued" }
-        val title = job.title + if (pending > 0) " (+$pending en cola)" else ""
+        val notif = if (run.size > 1) {
+            progressNotification(
+                "Bajando ${run.size} mods" + if (pending > 0) " (+$pending en cola)" else "",
+                run.sumOf { it.done }, if (run.all { it.total > 0 }) run.sumOf { it.total } else 0,
+                false, run.sumOf { it.speed },
+            )
+        } else {
+            progressNotification(job.title + if (pending > 0) " (+$pending en cola)" else "", job.done, job.total, false, job.speed)
+        }
         try {
-            NotificationManagerCompat.from(this)
-                .notify(ONGOING_ID, progressNotification(title, job.done, job.total, false, job.speed))
+            NotificationManagerCompat.from(this).notify(ONGOING_ID, notif)
         } catch (e: SecurityException) {
             // Sin permiso de notificaciones: la descarga sigue igual.
         }

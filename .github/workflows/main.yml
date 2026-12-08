@@ -67,6 +67,10 @@ jobs:
           fi
           echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "Usando NDK en $NDK"
+          # UnRAR (.rar) pide -lpthread; en Android eso ya viene dentro de la libc:
+          # con una librería vacía el enlazador queda contento.
+          SYS="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android"
+          [ -f "$SYS/libpthread.a" ] || printf '!<arch>\n' > "$SYS/libpthread.a"
 
       - name: Instalar Node 22
         uses: actions/setup-node@v5
@@ -116,17 +120,20 @@ jobs:
           npx tauri android init --ci
           python3 scripts/patch_android.py
 
-      # Primero con los compresores de PNG y de audio; si algo de C no compila, se quita y se intenta de nuevo.
-      # (.rar se quitó de la lista: su librería en C++ no compila con el NDK actual.)
+      # Primero con .rar y los compresores de PNG y de audio; si algo de C no compila, se quita y se intenta de nuevo.
+      # UnRAR usa lutimes(), que Android solo trae desde la API 26: se cambia por utimes()
+      # (solo afecta la fecha de los accesos directos dentro del .rar).
       - name: Compilar APK (arm64)
+        env:
+          CXXFLAGS_aarch64_linux_android: "-Dlutimes=utimes"
         run: |
-          for FEATS in "png,ogg" "png" "ogg" ""; do
+          for FEATS in "png,ogg,rar" "png,ogg" "png" "ogg" ""; do
             echo "Probando con: [${FEATS:-ninguna}]"
             if [ -n "$FEATS" ]; then ARGS="--features $FEATS"; else ARGS=""; fi
             if npx tauri android build --apk --target aarch64 $ARGS 2>&1 | tee build.log; test ${PIPESTATUS[0]} -eq 0; then
               echo "FEATS_OK=${FEATS:-ninguna}" >> "$GITHUB_ENV"
               case ",$FEATS," in *,rar,*) echo "RAR_SUPPORT=si" >> "$GITHUB_ENV";; *) echo "RAR_SUPPORT=no" >> "$GITHUB_ENV";; esac
-              if [ "$FEATS" != "png,ogg" ]; then
+              if [ "$FEATS" != "png,ogg,rar" ]; then
                 echo "::warning::Se compiló sin algunas funciones opcionales (quedó: ${FEATS:-ninguna})."
               fi
               exit 0

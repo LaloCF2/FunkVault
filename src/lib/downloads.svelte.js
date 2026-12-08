@@ -9,6 +9,7 @@ import { rememberJob, jobFinished } from "./origins.js";
 
 export const dl = $state({
   jobs: [],
+  history: load("dlHistory", []),
   library: [],
   libLoading: false,
   notifAsked: load("notifAsked", false),
@@ -73,6 +74,7 @@ export async function refreshJobs() {
       if (j.status === "done") {
         finished = true;
         jobFinished(j.id, j.path);
+        addHistory(j);
         log("info", `Descarga terminada: ${j.name}`);
         toast(`Descarga lista: ${j.title}`, "ok", { label: "Instalar", run: () => openFromLibrary(j.path, j.name) });
       } else if (j.status === "error") {
@@ -231,7 +233,45 @@ export async function pauseJob(id) {
   refreshJobs();
 }
 
-/** Reanudar una pausada o reintentar una que falló (sigue donde se quedó si se puede). */
+// ---------- Historial (lo que ya se bajó, aunque el archivo ya no esté) ----------
+
+function addHistory(j) {
+  const h = dl.history.filter((x) => x.id !== j.id);
+  h.unshift({ id: j.id, title: j.title, name: j.name, path: j.path, size: j.total || j.done, url: j.url, at: Date.now() });
+  dl.history = h.slice(0, 60);
+  save("dlHistory", dl.history);
+}
+
+export function removeHistory(id) {
+  dl.history = dl.history.filter((x) => x.id !== id);
+  save("dlHistory", dl.history);
+}
+
+export function clearHistory() {
+  dl.history = [];
+  save("dlHistory", []);
+}
+
+/** Empezar de cero (borra lo que llevaba). */
+export async function restartJob(id) {
+  await api.native("restartDownload", { id }).catch(() => {});
+  lastStatus.set(id, "queued");
+  refreshJobs();
+}
+
+/** Quitar de la lista y borrar lo que llevaba. */
+export async function discardJob(id) {
+  await api.native("discardDownload", { id }).catch(() => {});
+  refreshJobs();
+}
+
+/** Cuántas descargas a la vez (1 a 4). */
+export function applySlots(n = app.settings.downloadSlots) {
+  if (!isTauri) return;
+  api.native("setDownloadSlots", { id: String(n || 2) }).catch(() => {});
+}
+
+/** Reanudar una pausada o reintentar una que falló o se canceló (sigue donde se quedó). */
 export async function resumeJob(id) {
   await api.native("resumeDownload", { id }).catch(() => {});
   lastStatus.set(id, "queued");

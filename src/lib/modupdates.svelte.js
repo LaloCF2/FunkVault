@@ -63,7 +63,7 @@ function portsStamp(it) {
 export async function checkModUpdates(force = false) {
   if (!app.settings.modUpdates || modUpdates.checking || !app.engines.length) return;
   const last = load("modUpdatesAt", 0);
-  if (!force && Date.now() - last < 6 * 3600e3) return;
+  if (!force && Date.now() - last < 3 * 3600e3) return;
   modUpdates.checking = true;
   const found = {};
   let catalogReady = false;
@@ -89,7 +89,7 @@ export async function checkModUpdates(force = false) {
             }
             const it = findItem(o.id);
             newer = Boolean(it && o.stamp && portsStamp(it) !== o.stamp);
-          } else if (o.type === "gb" && gbChecks < 25) {
+          } else if (o.type === "gb" && gbChecks < 60) {
             gbChecks++;
             const p = await profile(o.id).catch(() => null);
             newer = Boolean(p?.updated && o.stamp && p.updated > o.stamp);

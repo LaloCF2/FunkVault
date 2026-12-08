@@ -3,7 +3,7 @@
   import { fly, fade, slide } from "svelte/transition";
   import { flip } from "svelte/animate";
   import { api, errorText, engineStyle, modKindLabel, formatBytes } from "../lib/api.js";
-  import { app, engineInfo, toast, scan, loadApps, suggestedApps, setEngineApp, setEngineFnf, setEngineBase, setEngineOffDir, dirs, motion } from "../lib/store.svelte.js";
+  import { app, engineInfo, toast, scan, loadApps, suggestedApps, setEngineApp, setEngineFnf, setEngineBase, setEngineOffDir, dirs, motion, setSetting } from "../lib/store.svelte.js";
   import { checkCompat, metaCompat, metaEngines, suggestedEngines, engineNames } from "../lib/compat.js";
   import { log } from "../lib/api.js";
   import { onBack } from "../lib/back.js";
@@ -29,6 +29,8 @@
   import PorterTools from "./PorterTools.svelte";
   import FileExplorer from "./FileExplorer.svelte";
   import SpriteTool from "./SpriteTool.svelte";
+  import GbLink from "./GbLink.svelte";
+  import { openLayer } from "../lib/nav.js";
   import { getSolo, startSolo, endSolo, getHunt } from "../lib/crash.js";
 
   let { engine, onClose } = $props();
@@ -208,6 +210,21 @@
   let detecting = $state(false);
   let detection = $state(null);
   let settingsOpen = $state(false);
+  /** Mods a vincular con GameBanana (uno = buscar, varios = automático). */
+  let gbLinkMods = $state(null);
+  let unlinked = $derived(mods.filter((m) => !m.meta?.origin).length);
+
+  async function unlinkGb(mod) {
+    const meta = { ...(mod.meta || {}) };
+    delete meta.origin;
+    try {
+      await api.setModMeta(engine.path, folder, mod.id, mod.in_disabled, meta);
+      mod.meta = meta;
+      toast("Ya no se revisan versiones nuevas de este mod");
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  }
   let pickerOpen = $state(false);
   let fnfValue = $state("");
 
@@ -234,7 +251,53 @@
   );
   let activeCount = $derived(mods.filter((m) => m.enabled).length);
   let candidates = $derived(app.appsLoaded ? suggestedApps(engine) : []);
-  let canOrder = $derived(usesList && folder === "mods");
+  let isVslice = $derived(engine.kind === "vslice");
+  let canOrder = $derived((usesList || isVslice) && folder === "mods");
+
+  // ---------- Orden de carga del FNF oficial (números al inicio de la carpeta) ----------
+  const ORDER_PREFIX = /^\d{1,3}[-_.\s]+/;
+  let vsAsk = $state(null);
+  let vsBusy = $state(false);
+
+  function vsTargets(list) {
+    const on = list.filter((m) => !m.in_disabled);
+    const width = on.length >= 100 ? 3 : 2;
+    return on.map((m, i) => ({ mod: m, name: `${String(i + 1).padStart(width, "0")}-${m.id.replace(ORDER_PREFIX, "")}` }));
+  }
+
+  async function vsliceOrder(list, moved, to) {
+    if (!app.settings.vsliceOrderOk) {
+      vsAsk = { list, moved, to };
+      return;
+    }
+    vsBusy = true;
+    const targets = vsTargets(list).filter((t) => t.name !== t.mod.id);
+    try {
+      // Primero a nombres temporales (por si dos se intercambian), luego al nombre final.
+      const temps = [];
+      for (const [i, t] of targets.entries()) {
+        const tmp = `fvtmp${Date.now() % 100000}-${i}`;
+        await api.renameMod(engine.path, folder, t.mod.id, tmp, false);
+        temps.push({ ...t, tmp });
+      }
+      for (const t of temps) {
+        const newId = await api.renameMod(engine.path, folder, t.tmp, t.name, false);
+        t.mod.id = newId;
+      }
+      toast(moved ? `«${moved.title}» ahora carga en el lugar ${to + 1}` : "Orden guardado");
+    } catch (e) {
+      toast(`No se pudo ordenar: ${errorText(e)}`, "error");
+    }
+    vsBusy = false;
+    load();
+  }
+
+  function acceptVsOrder() {
+    setSetting("vsliceOrderOk", true);
+    const a = vsAsk;
+    vsAsk = null;
+    vsliceOrder(a.list, a.moved, a.to);
+  }
 
   // ---------- El juego se cierra / probar un mod solo ----------
   let crashOpen = $state(false);
@@ -325,7 +388,10 @@
     loading = true;
     try {
       const res = await api.listMods(engine.path, folder);
-      mods = res.mods.map((m, i) => ({ ...m, uid: `${folder}-${i}-${m.id}` }));
+      let list = res.mods;
+      // FNF oficial: el juego carga en orden alfabético de la carpeta; así se ve ese orden.
+      if (isVslice && folder === "mods") list = [...list].sort((a, b) => (a.in_disabled - b.in_disabled) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      mods = list.map((m, i) => ({ ...m, uid: `${folder}-${i}-${m.id}` }));
       hidden = res.hidden;
       usesList = res.uses_list;
     } catch (e) {
@@ -770,6 +836,7 @@
     list.splice(to, 0, moved);
     mods = list;
     haptic("confirm");
+    if (isVslice) return vsliceOrder(list, moved, to);
     try {
       await api.setModsOrder(engine.path, list.filter((m) => !m.in_disabled).map((m) => m.id));
       toast(`«${moved.title}» ahora va en el lugar ${to + 1}`);
@@ -1021,7 +1088,7 @@
           <button class="pill ask" onclick={openSettings}><Icon name="edit" size={11} stroke={2.6} /> Poner versión</button>
         {/if}
         {#if info.fnfVersion}<button class="pill" onclick={openSettings}>FNF {info.fnfVersion}</button>{/if}
-        {#if usesList && folder === "mods"}<span class="pill">modsList.txt</span>{/if}
+        {#if usesList && folder === "mods"}<span class="pill">modsList.txt</span>{:else if isVslice && folder === "mods"}<span class="pill">orden por nombre</span>{/if}{#if vsBusy}<span class="pill"><Loader size={4} /> ordenando…</span>{/if}
       </div>
     </div>
   </section>
@@ -1169,7 +1236,7 @@
       {/each}
 
       {#if mods.length > 1 && !selecting && filtered.length > 0}
-        <p class="tip"><Icon name="hand" size={14} /> Desliza para prender o borrar · Mantén presionado para elegir varios{canOrder && filter === "all" && !query ? " · Arrastra las rayitas para cambiar el orden" : ""}</p>
+        <p class="tip"><Icon name="hand" size={14} /> Desliza para prender o borrar · Mantén presionado para elegir varios{canOrder && filter === "all" && !query ? (isVslice ? " · Arrastra las rayitas para el orden de carga (gana el de más abajo)" : " · Arrastra las rayitas para cambiar el orden") : ""}</p>
       {/if}
 
       {#if hidden.length}
@@ -1223,6 +1290,14 @@
       {#if updateFor(engine.path, folder, actionMod.id)}
         {@const u = updateFor(engine.path, folder, actionMod.id)}
         <button class="accent-text" onclick={() => { actionMod = null; openUpdate(u); }}><i><Icon name="sparkle" size={18} /></i>Bajar la versión nueva</button>
+      {/if}
+      {#if actionMod.meta?.origin?.type === "gb"}
+        <div class="row2">
+          <button onclick={() => { const id = actionMod.meta.origin.id; actionMod = null; openLayer({ layer: "gbmod", id: Number(id) }); }}><i><Icon name="external" size={18} /></i>Ver en GameBanana</button>
+          <button onclick={() => { const m = actionMod; actionMod = null; unlinkGb(m); }}><i><Icon name="close" size={18} /></i>No revisar versiones</button>
+        </div>
+      {:else if !actionMod.meta?.origin}
+        <button onclick={() => { const m = actionMod; actionMod = null; gbLinkMods = [m]; }}><i><Icon name="bell" size={18} /></i>Avisarme de versiones nuevas (GameBanana)</button>
       {/if}
       <button onclick={() => openRepair(actionMod)}><i><Icon name="shield" size={18} /></i>Revisar y reparar archivos</button>
       {#if mods.filter((m) => m.enabled).length > 1 || !actionMod.enabled}
@@ -1471,6 +1546,13 @@
     </div>
     <p class="sheet-sub">Al apagar un mod aquí, se mueve a esa carpeta (al lado de mods) y el juego ya no lo ve. El menú de mods del juego beta guarda su propio prendido/apagado aparte.</p>
   {/if}
+  {#if unlinked && mods.length}
+    <button class="linked look-btn" onclick={() => { settingsOpen = false; gbLinkMods = mods.filter((m) => !m.meta?.origin); }}>
+      <div class="letter small" style="background:#ffd34d;color:#2a1f00"><Icon name="bell" size={18} /></div>
+      <div><b>Avisos de versiones nuevas</b><small>Busco tus {unlinked} mod(s) en GameBanana para avisarte cuando se actualicen</small></div>
+      <span class="chev"><Icon name="chevron" size={18} /></span>
+    </button>
+  {/if}
   <button class="linked look-btn" onclick={() => { settingsOpen = false; lookOpen = true; }}>
     <div class="letter small" style="background:var(--c)"><Icon name="palette" size={18} /></div>
     <div><b>Personalizar tarjeta</b><small>Color, fondo (degradado, cristal, neón…) y colores del juego</small></div>
@@ -1480,6 +1562,18 @@
 </Sheet>
 
 <EngineLook {engine} open={lookOpen} onClose={() => (lookOpen = false)} />
+
+<Sheet open={Boolean(vsAsk)} onClose={() => { vsAsk = null; load(); }} title="Ordenar mods del FNF oficial">
+  <p class="sheet-sub">El FNF oficial carga los mods en orden alfabético por el nombre de su carpeta, y si dos cambian lo mismo, <b>gana el que carga al último</b> (el de más abajo).</p>
+  <p class="sheet-sub">Para ordenarlos, FunkVault les pone un número al inicio de la carpeta (<b>01-</b>, <b>02-</b>…). El nombre que ves en el juego no cambia.</p>
+  <p class="sheet-sub warn-line"><Icon name="alert" size={15} /> Si en el menú de mods del juego tenías alguno apagado, revísalo después: el juego puede verlos como nuevos.</p>
+  <div class="row">
+    <button class="btn ghost" onclick={() => { vsAsk = null; load(); }}>Cancelar</button>
+    <button class="btn btn-main" onclick={acceptVsOrder}>Ordenar</button>
+  </div>
+</Sheet>
+
+<GbLink {engine} {folder} mods={gbLinkMods} onClose={() => (gbLinkMods = null)} onLinked={() => (mods = [...mods])} />
 
 <!-- Elegir app -->
 <Sheet open={pickerOpen} onClose={() => (pickerOpen = false)} title="¿Qué app usa esta carpeta?">
@@ -2892,5 +2986,15 @@
       padding-left: max(24px, calc((100vw - 900px) / 2));
       padding-right: max(24px, calc((100vw - 900px) / 2));
     }
+  }
+
+  .warn-line {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(255, 196, 0, 0.09);
+    color: #ffd76b !important;
   }
 </style>

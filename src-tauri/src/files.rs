@@ -512,6 +512,85 @@ pub async fn fs_apply_zip(zip_path: String, dest: String, backup_dir: String) ->
     .map_err(|e| format!("Error interno: {e}"))?
 }
 
+#[derive(Serialize)]
+pub struct ZipItem {
+    pub name: String,
+    pub size: u64,
+}
+
+/// Lo que trae un .zip (solo archivos), para decidir dónde va cada uno.
+#[tauri::command]
+pub async fn fs_zip_list(zip_path: String) -> Result<Vec<ZipItem>, String> {
+    let zp = check(&zip_path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = fs::File::open(&zp).map_err(|e| format!("No se pudo abrir el zip: {e}"))?;
+        let mut z = zip::ZipArchive::new(f).map_err(|e| format!("Zip dañado: {e}"))?;
+        let mut out = Vec::new();
+        for i in 0..z.len() {
+            let e = z.by_index(i).map_err(|e| e.to_string())?;
+            if e.is_dir() || e.enclosed_name().is_none() {
+                continue;
+            }
+            out.push(ZipItem { name: e.name().replace('\\', "/"), size: e.size() });
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("Error interno: {e}"))?
+}
+
+/// Guarda una copia del archivo que se va a reemplazar.
+fn backup_existing(target: &Path, backup: &Path) {
+    if !target.is_file() {
+        return;
+    }
+    let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut b = backup.join(&name);
+    let mut n = 1;
+    while b.exists() {
+        b = backup.join(format!("{n}-{name}"));
+        n += 1;
+    }
+    let _ = fs::create_dir_all(backup);
+    let _ = fs::copy(target, &b);
+}
+
+/// Pone un archivo (o un archivo de un .zip) exactamente en `dest`, con ese nombre.
+/// Si ya había uno, se guarda antes en `backup_dir`. `entry` vacío = `src` es el archivo.
+#[tauri::command]
+pub async fn fs_place(src: String, entry: Option<String>, dest: String, backup_dir: String) -> Result<String, String> {
+    let sp = check(&src)?;
+    let dp = check_mut(&dest)?;
+    let backup = check(&backup_dir)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let data = match entry.filter(|e| !e.is_empty()) {
+            Some(name) => {
+                let f = fs::File::open(&sp).map_err(|e| format!("No se pudo abrir el zip: {e}"))?;
+                let mut z = zip::ZipArchive::new(f).map_err(|e| format!("Zip dañado: {e}"))?;
+                let mut e = z.by_name(&name).map_err(|_| format!("No está {name} en el zip"))?;
+                let mut buf = Vec::new();
+                e.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+                buf
+            }
+            None => fs::read(&sp).map_err(|e| format!("No se pudo leer {}: {e}", sp.display()))?,
+        };
+        backup_existing(&dp, &backup);
+        if let Some(parent) = dp.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp = dp.with_extension("fvtmp");
+        fs::write(&tmp, &data).map_err(|e| format!("No se pudo escribir: {e}"))?;
+        fs::rename(&tmp, &dp).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("No se pudo poner el archivo: {e}")
+        })?;
+        logs::info(&format!("Importado: {} ({} bytes)", dp.display(), data.len()));
+        Ok(dp.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Error interno: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +627,37 @@ mod tests {
         let n = tauri::async_runtime::block_on(fs_transfer(vec![base.join("a/bf.png").to_string_lossy().to_string()], base.join("b").to_string_lossy().to_string(), false)).unwrap();
         assert_eq!(n, 1);
         assert!(base.join("b/bf (2).png").is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn place_and_zip() {
+        let base = std::env::temp_dir().join(format!("fvplace-{}", util::now_ms()));
+        fs::create_dir_all(base.join("img")).unwrap();
+        fs::write(base.join("img/BF.png"), b"old").unwrap();
+        // zip con bf.png y bf.xml
+        let zp = base.join("r.zip");
+        {
+            let f = fs::File::create(&zp).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let o: zip::write::SimpleFileOptions = Default::default();
+            w.start_file("out/bf.png", o).unwrap();
+            w.write_all(b"new").unwrap();
+            w.start_file("out/bf.xml", o).unwrap();
+            w.write_all(b"<x/>").unwrap();
+            w.finish().unwrap();
+        }
+        let s = |p: &Path| p.to_string_lossy().to_string();
+        let items = tauri::async_runtime::block_on(fs_zip_list(s(&zp))).unwrap();
+        assert_eq!(items.len(), 2);
+        // Reemplaza conservando el nombre original (BF.png) y respalda el viejo.
+        tauri::async_runtime::block_on(fs_place(s(&zp), Some("out/bf.png".into()), s(&base.join("img/BF.png")), s(&base.join("bk")))).unwrap();
+        assert_eq!(fs::read(base.join("img/BF.png")).unwrap(), b"new");
+        assert_eq!(fs::read(base.join("bk/BF.png")).unwrap(), b"old");
+        // Archivo suelto con otro nombre.
+        fs::write(base.join("solo.xml"), b"<y/>").unwrap();
+        tauri::async_runtime::block_on(fs_place(s(&base.join("solo.xml")), None, s(&base.join("img/BF-2.xml")), s(&base.join("bk")))).unwrap();
+        assert!(base.join("img/BF-2.xml").is_file());
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -41,6 +41,13 @@ async function demoCall(cmd, args = {}) {
   if (cmd === "list_mods") return /Codename/.test(args.enginePath || "") ? { ...demo.mods, mods: demo.mods.mods.map((m) => ({ ...m, title: "CN " + m.title })) } : demo.mods;
   if (cmd === "list_apps") return { apps: [] };
   if (cmd === "fb_count") return (args.paths || []).length;
+  if (cmd === "http_text" && /firebaseio\.com\/downloads/.test(args.url || "")) {
+    // Estadísticas de ejemplo (ids de mods de prueba).
+    const r = (n) => Math.floor(Math.random() * n);
+    const ids = ["mod97_7", "mod12", "apk-3", "mod45", "mod8", "mod31"];
+    const big = /downloads\.json/.test(args.url) ? 4000 : /week/.test(args.url) ? 300 : 40;
+    return { status: 200, url: args.url, body: JSON.stringify(Object.fromEntries(ids.map((id) => [id, r(big) + 1]))) };
+  }
   if (cmd === "take_pending_import") return { kind: "none" };
   if (cmd === "get_logs") return [{ ts: Date.now(), level: "info", msg: "Modo de prueba en navegador" }];
   if (cmd === "list_downloads") return [
@@ -50,15 +57,24 @@ async function demoCall(cmd, args = {}) {
   if (cmd === "native_call") return { jobs: [] };
   if (cmd === "mods_usage") return demo.mods.mods.map((m, i) => ({ ...m, size: (i + 1) * 48e6, files: 300 * (i + 1) }));
   if (cmd === "fv_read_text") return "";
-  if (cmd === "audit_mod") return { size: 182e6, files: 1240, images: 400, images_size: 120e6, audio: 30, audio_size: 50e6, videos: 1, videos_size: 12e6, shaders: 3, scripts: 12, songs: 6, weeks: 2, issues: [{ level: "warn", path: "images/bg/stage.png", text: "5000×3000: más de 4096 px, puede fallar en gama baja", size: 9e6 }] };
-  if (cmd === "app_version") return "0.6.0";
-  if (cmd === "fs_list") return [
-    { name: "images", path: "/demo/images", dir: true, size: 0, modified: Date.now(), ext: "", count: 12 },
-    { name: "scripts", path: "/demo/scripts", dir: true, size: 0, modified: Date.now(), ext: "", count: 3 },
-    { name: "BOYFRIEND.png", path: "/demo/BOYFRIEND.png", dir: false, size: 2400000, modified: Date.now(), ext: "png", count: null },
-    { name: "BOYFRIEND.xml", path: "/demo/BOYFRIEND.xml", dir: false, size: 84000, modified: Date.now(), ext: "xml", count: null },
-    { name: "script.lua", path: "/demo/script.lua", dir: false, size: 1200, modified: Date.now(), ext: "lua", count: null },
-  ];
+  if (cmd === "audit_mod") return { size: 182e6, files: 1240, images: 400, images_size: 120e6, audio: 30, audio_size: 50e6, videos: 1, videos_size: 12e6, shaders: 3, scripts: 12, songs: 6, weeks: 2, issues: [{ level: "warn", path: "images/bg/stage.png", text: "5000×3000: pasa de 4096 × 4096, puede ser un poco pesada (hasta 4096 está bien)", size: 9e6 }] };
+  if (cmd === "app_version") return "0.7.0";
+  if (cmd === "fs_list") {
+    const at = args.path || "/demo";
+    const deep = /\/(images|data)(\/|$)/.test(at);
+    return [
+      ...(deep ? [] : [
+        { name: "images", path: `${at}/images`, dir: true, size: 0, modified: Date.now(), ext: "", count: 12 },
+        { name: "data", path: `${at}/data`, dir: true, size: 0, modified: Date.now(), ext: "", count: 3 },
+      ]),
+      { name: "BOYFRIEND.png", path: `${at}/BOYFRIEND.png`, dir: false, size: 2400000, modified: Date.now() - 5e6, ext: "png", count: null },
+      { name: "BOYFRIEND.xml", path: `${at}/BOYFRIEND.xml`, dir: false, size: 84000, modified: Date.now(), ext: "xml", count: null },
+      { name: "bf.json", path: `${at}/bf.json`, dir: false, size: 3000, modified: Date.now() - 9e6, ext: "json", count: null },
+      { name: "script.lua", path: `${at}/script.lua`, dir: false, size: 1200, modified: Date.now(), ext: "lua", count: null },
+    ];
+  }
+  if (cmd === "fs_zip_list") return [{ name: "BOYFRIEND.png", size: 1200000 }, { name: "BOYFRIEND.xml", size: 80000 }, { name: "informe_optimizacion.txt", size: 900 }];
+  if (cmd === "fs_place") return args.dest;
   if (cmd === "fs_read_b64") {
     if (/\.xml$/i.test(args.path || "")) return btoa('<?xml version="1.0"?><TextureAtlas imagePath="BOYFRIEND.png"><SubTexture name="idle0000" x="0" y="0" width="2" height="2"/></TextureAtlas>');
     return "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR42mP8z8Dwn4EIwDiqkL4KAcT9GO0U4BxoAAAAAElFTkSuQmCC";
@@ -245,6 +261,8 @@ export const api = {
   fsSearch: (root, query, limit = 300) => call("fs_search", { root, query, limit }),
   fsSize: (paths) => call("fs_size", { paths }),
   fsApplyZip: (zipPath, dest, backupDir) => call("fs_apply_zip", { zipPath, dest, backupDir }),
+  fsZipList: (zipPath) => call("fs_zip_list", { zipPath }),
+  fsPlace: (src, entry, dest, backupDir) => call("fs_place", { src, entry: entry || null, dest, backupDir }),
 
   // Herramientas de porter
   caseCheck: (modPath, fix) => onPath(modPath, "case_check", (p) => call("case_check", { modPath: p, fix }), { syncBack: fix }),

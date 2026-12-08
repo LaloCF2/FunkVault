@@ -37,10 +37,11 @@
   import { api, errorText, log, errorBus, load, save } from "../lib/api.js";
   import { app, scan, setExtraPaths, loadApps, toast, applyLook, motion } from "../lib/store.svelte.js";
   import { job, importLocal, markCopying } from "../lib/importer.svelte.js";
-  import { dl, refreshJobs, refreshLibrary, downloadLink, setOpener, setTempOpener, installFromDevice, activeJobs, totalProgress } from "../lib/downloads.svelte.js";
+  import { dl, refreshJobs, refreshLibrary, downloadLink, setOpener, setTempOpener, installFromDevice, activeJobs, totalProgress, applySlots } from "../lib/downloads.svelte.js";
   import { creatorOn } from "../lib/creator.svelte.js";
   import { getSolo, endSolo } from "../lib/crash.js";
   import FileExplorer from "../components/FileExplorer.svelte";
+  import PortsStats from "../components/PortsStats.svelte";
   import SpriteTool from "../components/SpriteTool.svelte";
   import { openLayer, closeLayer } from "../lib/nav.js";
   import { setBackFallback } from "../lib/back.js";
@@ -62,7 +63,7 @@
   // Bienvenida: una sola vez (también a quien viene de la v0.5).
   const upgraded = load("settings", null) !== null || load("engineMeta", null) !== null || load("welcomeSeen", false);
   // Se vuelve a mostrar una vez en cada versión con novedades (la clave cambia).
-  const WELCOME_KEY = "welcomeSeen07";
+  const WELCOME_KEY = "welcomeSeen070";
   let showWelcome = $state(!load(WELCOME_KEY, false));
   function welcomeDone() {
     save(WELCOME_KEY, true);
@@ -79,6 +80,7 @@
   // Modo creador: explorador y Spritesheet Generator
   let explorerOpen = $state(false);
   let spritesOpen = $state(false);
+  let statsOpen = $state(false);
   // "Probar solo este mod" pendiente
   let solo = $state(getSolo());
   async function finishSolo() {
@@ -324,6 +326,9 @@
     api.native("armBack").catch(() => {});
     checkPermission();
     startupChecks();
+    applySlots();
+    // Descargas que iban a medias cuando se cerró la app (quedan en pausa).
+    refreshJobs();
 
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
@@ -422,6 +427,10 @@
           <button style="--c:var(--accent-3)" onclick={() => (spritesOpen = true)}>
             <span class="q-ico"><Icon name="wand" size={20} /></span>
             <span><b>Spritesheets</b><small>Tu página, aquí</small></span>
+          </button>
+          <button style="--c:var(--accent)" onclick={() => (statsOpen = true)}>
+            <span class="q-ico"><Icon name="pie" size={20} /></span>
+            <span><b>Estadísticas</b><small>Descargas de tus ports</small></span>
           </button>
         {/if}
       </section>
@@ -575,6 +584,10 @@
 
 {#if explorerOpen}
   <FileExplorer onClose={() => (explorerOpen = false)} />
+{/if}
+
+{#if statsOpen}
+  <PortsStats onClose={() => (statsOpen = false)} />
 {/if}
 
 {#if spritesOpen}

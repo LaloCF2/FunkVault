@@ -4,7 +4,7 @@
   import { flip } from "svelte/animate";
   import { api, errorText, formatBytes, timeAgo, isTauri } from "../lib/api.js";
   import { app, dirs, toast, saveSettings } from "../lib/store.svelte.js";
-  import { dl, refreshJobs, refreshLibrary, cancelJob, clearFinished, openFromLibrary, pauseJob, resumeJob, downloadNow, installFromDevice } from "../lib/downloads.svelte.js";
+  import { dl, refreshJobs, refreshLibrary, cancelJob, clearFinished, openFromLibrary, pauseJob, resumeJob, downloadNow, installFromDevice, restartJob, discardJob, applySlots, removeHistory, clearHistory, downloadLink } from "../lib/downloads.svelte.js";
   import SwipeRow from "./SwipeRow.svelte";
   import Empty from "./Empty.svelte";
   import Loader from "./Loader.svelte";
@@ -26,6 +26,17 @@
   let confirmDelete = $state(null);
   let notifOn = $state(true);
   let extracting = $state("");
+  let jobMenu = $state(null);
+  let showHistory = $state(false);
+
+  function setSlots(n) {
+    haptic();
+    setSetting("downloadSlots", n);
+    applySlots(n);
+  }
+
+  // Historial: solo lo que ya no está en Guardados (para no repetir).
+  let history = $derived(dl.history.filter((h) => !dl.library.some((f) => f.path === h.path)));
 
   let queue = $derived(dl.jobs.filter((j) => j.status === "queued" || j.status === "running" || j.status === "paused" || j.status === "waiting"));
   let finishedJobs = $derived(dl.jobs.filter((j) => j.status === "error" || j.status === "cancelled"));
@@ -149,12 +160,12 @@
 <main use:pullRefresh={{ onRefresh: async () => { refreshJobs(); await refreshLibrary(); } }}>
   <header class="rise">
     <h1>Descargas</h1>
-    <p>Se descargan de una en una, en segundo plano. Los archivos quedan guardados en <b>FunkVault/Descargas</b>.</p>
+    <p>Se bajan en segundo plano, {app.settings.downloadSlots > 1 ? `hasta ${app.settings.downloadSlots} a la vez` : "de una en una"}. Si pausas, cancelas o se corta, al reintentar sigue donde se quedó. Quedan en <b>FunkVault/Descargas</b>.</p>
   </header>
 
   <button class="from-device rise" style="--d:40ms" onclick={installFromDevice}>
     <span class="fd-ico"><Icon name="folderOpen" size={22} /></span>
-    <span class="fd-txt"><b>Instalar desde archivo</b><small>Elige un .zip, .7z o .apk de tu celular: detecto si es de Psych, V-Slice u otra base</small></span>
+    <span class="fd-txt"><b>Instalar desde archivo</b><small>Elige un .zip, .7z{app.rar ? ", .rar" : ""} o .apk de tu celular: detecto si es de Psych, V-Slice u otra base</small></span>
     <Icon name="chevron" size={18} />
   </button>
 
@@ -184,7 +195,7 @@
                     {#if j.status === "queued"}{j.wifiOnly ? "En cola · solo con Wi-Fi" : "En cola…"}
                     {:else if j.status === "waiting"}Esperando Wi-Fi para no gastar tus datos
                     {:else if j.status === "paused"}En pausa · {formatBytes(j.done)}{j.total ? ` de ${formatBytes(j.total)} · ${pct(j)}%` : ""}
-                    {:else if j.total}{formatBytes(j.done)} de {formatBytes(j.total)} · {pct(j)}%{#if j.speed} · {formatBytes(j.speed)}/s{/if}{#if eta(j)} · faltan {eta(j)}{/if}
+                    {:else if j.total}{formatBytes(j.done)} de {formatBytes(j.total)} · {pct(j)}%{#if j.speed} · {formatBytes(j.speed)}/s{/if}{#if eta(j)} · faltan {eta(j)}{/if}{#if j.conns > 1} · {j.conns} conexiones{/if}
                     {:else}{formatBytes(j.done)}{#if j.speed} · {formatBytes(j.speed)}/s{/if}{/if}
                   </small>
                 </div>
@@ -218,12 +229,14 @@
           <div class="job-top">
             <div class="job-info">
               <b>{j.title}</b>
-              <small>{j.status === "cancelled" ? "Cancelada" : j.error}</small>
+              <small>{j.status === "cancelled" ? "Cancelada" : j.error}{#if j.done > 0} · lleva {formatBytes(j.done)}{j.total ? ` de ${formatBytes(j.total)}` : ""}{/if}</small>
             </div>
-            {#if j.status === "error"}
-              <button class="retry" onclick={() => { haptic(); resumeJob(j.id); }}><Icon name="refresh" size={15} stroke={2.6} /> Reintentar</button>
-            {/if}
+            <button class="retry" onclick={() => { haptic(); resumeJob(j.id); }}><Icon name="refresh" size={15} stroke={2.6} /> {j.done > 0 ? "Seguir" : "Reintentar"}</button>
+            <button class="cancel" onclick={() => { haptic(); jobMenu = j; }} aria-label="Más opciones"><Icon name="tune" size={16} /></button>
           </div>
+          {#if j.done > 0 && j.total}
+            <div class="bar paused"><i style="width:{pct(j)}%"></i></div>
+          {/if}
         </div>
       {/each}
     </section>
@@ -271,11 +284,60 @@
     {/if}
   </section>
 
+  {#if history.length}
+    <section>
+      <div class="h3row">
+        <button class="link hist-toggle" onclick={() => { haptic(); showHistory = !showHistory; }}>
+          <h3>Historial · {history.length}</h3>
+          <span class="chev" class:open={showHistory}><Icon name="chevron" size={16} /></span>
+        </button>
+        {#if showHistory}<button class="link" onclick={clearHistory}>Borrar historial</button>{/if}
+      </div>
+      {#if showHistory}
+        <div class="lib" transition:slide={{ duration: motion(250) }}>
+          {#each history as h (h.id)}
+            <div class="file hist" out:slide={{ duration: motion(200) }}>
+              <span class="ficon other"><Icon name="history" size={20} /></span>
+              <div class="finfo">
+                <b>{h.title}</b>
+                <small>{h.name}{h.size ? ` · ${formatBytes(h.size)}` : ""} · {timeAgo(h.at)}</small>
+              </div>
+              {#if h.url}
+                <button class="go" onclick={() => { haptic(); downloadLink(h.url, h.title); }}>Bajar otra vez</button>
+              {/if}
+              <button class="cancel" onclick={() => removeHistory(h.id)} aria-label="Quitar del historial"><Icon name="close" size={15} /></button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/if}
+
   <div class="setting">
+    <div class="slots">
+      <span class="slots-l"><Icon name="download" size={18} /><span><b>Descargas a la vez</b><small>Más a la vez reparte tu internet entre ellas</small></span></span>
+      <div class="seg">
+        {#each [1, 2, 3] as n}
+          <button class:on={app.settings.downloadSlots === n} onclick={() => setSlots(n)}>{n}</button>
+        {/each}
+      </div>
+    </div>
     <Toggle icon="trash" label="Borrar el archivo después de instalar" checked={app.settings.deleteAfterInstall} onChange={(v) => setSetting("deleteAfterInstall", v)} />
   </div>
 </main>
 
+<Sheet open={Boolean(jobMenu)} onClose={() => (jobMenu = null)} title={jobMenu?.title}>
+  {#if jobMenu}
+    <p class="sub">{jobMenu.done > 0 ? `Lleva ${formatBytes(jobMenu.done)}${jobMenu.total ? ` de ${formatBytes(jobMenu.total)}` : ""} guardado.` : "Todavía no se bajó nada."}</p>
+    <div class="menu">
+      <button class="primary" onclick={() => { const id = jobMenu.id; jobMenu = null; resumeJob(id); }}><i><Icon name="refresh" size={18} /></i>{jobMenu.done > 0 ? "Seguir donde se quedó" : "Reintentar"}</button>
+      {#if jobMenu.done > 0}
+        <button onclick={() => { const id = jobMenu.id; jobMenu = null; restartJob(id); }}><i><Icon name="undo" size={18} /></i>Empezar de cero</button>
+      {/if}
+      <button class="danger" onclick={() => { const id = jobMenu.id; jobMenu = null; discardJob(id); }}><i><Icon name="trash" size={18} /></i>Quitar y borrar lo bajado</button>
+    </div>
+  {/if}
+</Sheet>
 <Sheet open={Boolean(selected)} onClose={() => (selected = null)} title={selected?.name}>
   {#if selected}
     <p class="sub">{kindLabel[selected.kind]} · {formatBytes(selected.size)} · {timeAgo(selected.modified)}</p>
@@ -370,6 +432,94 @@
     font-weight: 800;
     color: #0b0912;
     background: var(--accent-3);
+  }
+
+  .job.failed .bar {
+    margin-top: 10px;
+  }
+
+  .hist-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0;
+  }
+
+  .hist-toggle h3 {
+    margin: 0;
+  }
+
+  .chev {
+    display: grid;
+    transition: transform 0.3s var(--spring, ease);
+  }
+
+  .chev.open {
+    transform: rotate(90deg);
+  }
+
+  .file.hist {
+    cursor: default;
+  }
+
+  .file.hist .go {
+    flex: none;
+  }
+
+  .slots {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .slots-l {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .slots-l span {
+    display: grid;
+  }
+
+  .slots-l small {
+    color: var(--muted);
+    font-size: 0.72rem;
+  }
+
+  .seg {
+    flex: none;
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .seg button {
+    width: 34px;
+    padding: 7px 0;
+    border-radius: 9px;
+    font-weight: 800;
+    color: var(--muted);
+    transition:
+      background 0.25s,
+      color 0.25s,
+      transform 0.25s var(--spring, ease);
+  }
+
+  .seg button.on {
+    color: #0b0912;
+    background: var(--accent-3);
+    transform: scale(1.05);
+  }
+
+  .menu button.danger {
+    color: var(--danger);
   }
 
   .lib-skel {

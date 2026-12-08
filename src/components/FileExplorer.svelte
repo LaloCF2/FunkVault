@@ -17,6 +17,8 @@
   import Toggle from "./Toggle.svelte";
   import CodeEditor from "./CodeEditor.svelte";
   import SpriteTool from "./SpriteTool.svelte";
+  import { load as loadKey, save as saveKey } from "../lib/api.js";
+  import { basket, addToBasket, toggleBasket, inBasket, removeFromBasket, clearBasket, toolsFor, toolScore, SPRITE_EXTS } from "../lib/spritetools.svelte.js";
 
   /** start: { path, root, label } para abrir directo en una carpeta (por ejemplo, un mod). */
   let { onClose, start = null } = $props();
@@ -49,6 +51,8 @@
   // Atrás: primero cierra lo abierto, luego sube de carpeta, luego sale.
   $effect(() =>
     onBack(() => {
+      if (basketOpen) return (basketOpen = false);
+      if (adding) return finishAdding();
       if (selecting) return exitSelect();
       if (searchOn) return closeSearch();
       if (cwd && root && cwd !== root.path) return up();
@@ -139,6 +143,11 @@
 
   async function open(e) {
     if (selecting) return toggle(e);
+    if (adding && !e.dir) {
+      haptic();
+      toggleBasket(e);
+      return;
+    }
     const k = kindOf(e);
     if (k === "dir") return go(e.path);
     if (k === "code") {
@@ -191,7 +200,8 @@
   }
   function selectAll() {
     haptic();
-    picked = picked.length === entries.length ? [] : entries.map((e) => e.path);
+    const all = shownList();
+    picked = picked.length === all.length ? [] : all.map((e) => e.path);
     if (!picked.length) exitSelect();
   }
 
@@ -328,18 +338,146 @@
   }
 
   // ---------- Spritesheet Generator ----------
+  // La cesta: archivos de una o varias carpetas para mandar juntos a una herramienta.
+  let basketOpen = $state(false);
+  let adding = $state(false);
+
   function toSprite(list) {
-    const files = list.filter((e) => !e.dir).map((e) => ({ path: e.path, name: e.name, ext: e.ext }));
+    const files = list.filter((e) => !e.dir);
     if (!files.length) return toast("Elige imágenes, XML o audios", "error");
-    sprite = { files, origin: cwd };
+    addToBasket(files);
     exitSelect();
+    adding = false;
+    basketOpen = true;
+  }
+
+  function startAdding() {
+    haptic();
+    basketOpen = false;
+    adding = true;
+    toast("Toca los archivos que quieras agregar. Puedes cambiar de carpeta.");
+  }
+
+  function finishAdding() {
+    adding = false;
+    if (basket.files.length) basketOpen = true;
+  }
+
+  function openTool(t) {
+    haptic("confirm");
+    const files = basket.files.map((f) => ({ ...f }));
+    sprite = { files, origin: files[0]?.folder || cwd, tool: t.id };
+    basketOpen = false;
+    adding = false;
+  }
+
+  let basketTools = $derived(toolsFor(basket.files));
+  let basketExts = $derived(basket.files.map((f) => f.ext));
+  const relFolder = (p) => (root && p.startsWith(root.path) ? p.slice(root.path.length + 1) || root.label : p.split("/").slice(-2).join("/"));
+
+  // ---------- Ordenar y filtrar ----------
+  const SORTS = [
+    { id: "name", label: "Nombre" },
+    { id: "date", label: "Más nuevos" },
+    { id: "size", label: "Más pesados" },
+  ];
+  const TYPES = [
+    { id: "all", label: "Todo" },
+    { id: "img", label: "Imágenes" },
+    { id: "xml", label: "XML" },
+    { id: "code", label: "Código" },
+    { id: "audio", label: "Audio" },
+  ];
+  let sortBy = $state(loadKey("fxSort", "name"));
+  let typeFilter = $state("all");
+
+  function setSort(id) {
+    haptic();
+    sortBy = id;
+    saveKey("fxSort", id);
+  }
+
+  function passType(e) {
+    if (typeFilter === "all" || e.dir) return true;
+    if (typeFilter === "xml") return e.ext === "xml";
+    if (typeFilter === "code") return kindOf(e) === "code" && e.ext !== "xml";
+    return kindOf(e) === typeFilter;
+  }
+
+  function sorted(list) {
+    const out = list.filter(passType);
+    const cmp = {
+      name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+      date: (a, b) => (b.modified || 0) - (a.modified || 0),
+      size: (a, b) => (b.size || 0) - (a.size || 0),
+    }[sortBy];
+    return out.sort((a, b) => (a.dir === b.dir ? cmp(a, b) : a.dir ? -1 : 1));
   }
 
   function shownList() {
-    return results ?? entries;
+    return sorted(results ?? entries);
   }
 
-  let spriteable = $derived(pickedEntries.some((e) => ["png", "xml", "json", "ogg", "astc", "zip"].includes(e.ext)));
+  // ---------- Carpetas fijadas (atajos) ----------
+  let pins = $state(loadKey("fxPins", []));
+  let pinned = $derived(Boolean(cwd && pins.some((p) => p.path === cwd)));
+
+  function togglePin() {
+    haptic();
+    if (!cwd || !root) return;
+    pins = pinned ? pins.filter((p) => p.path !== cwd) : [{ path: cwd, root: root.path, rootLabel: root.label, label: crumbs[crumbs.length - 1]?.label || cwd }, ...pins].slice(0, 12);
+    saveKey("fxPins", pins);
+    toast(pinned ? "Carpeta fijada en el inicio del explorador" : "Ya no está fijada");
+  }
+
+  function openPin(p) {
+    haptic();
+    root = { path: p.root, label: p.rootLabel };
+    cwd = p.path;
+  }
+
+  // ---------- Más atajos ----------
+  async function copyPaths() {
+    try {
+      await navigator.clipboard.writeText(picked.join("\n"));
+      toast(picked.length === 1 ? "Ruta copiada" : `${picked.length} rutas copiadas`);
+    } catch {
+      toast("No se pudo copiar", "error");
+    }
+    exitSelect();
+  }
+
+  async function duplicate() {
+    busy = true;
+    try {
+      const n = await api.fsTransfer([...picked], cwd, true);
+      haptic("confirm");
+      toast(`${n} duplicado(s)`);
+      exitSelect();
+      load();
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    busy = false;
+  }
+
+  let newFile = $state(false);
+  async function doNewFile() {
+    const n = mkName.trim();
+    if (!n) return;
+    try {
+      await api.fsWriteText(`${cwd}/${n.includes(".") ? n : n + ".lua"}`, "");
+      mkOpen = false;
+      mkName = "";
+      newFile = false;
+      load();
+      toast("Archivo creado");
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  }
+
+  let spriteable = $derived(pickedEntries.some((e) => SPRITE_EXTS.includes(e.ext)));
 
   function fileSub(e) {
     if (e.dir) return `${e.count ?? 0} elemento(s)`;
@@ -356,7 +494,8 @@
     </div>
     {#if cwd}
       <button class="round" class:on={searchOn} onclick={() => (searchOn ? closeSearch() : (searchOn = true))} aria-label="Buscar"><Icon name="search" size={20} /></button>
-      <button class="round" onclick={() => { mkOpen = true; mkName = ""; }} aria-label="Nueva carpeta"><Icon name="plus" size={20} /></button>
+      <button class="round" class:on={pinned} onclick={togglePin} aria-label="Fijar carpeta"><Icon name={pinned ? "heartFill" : "star"} size={19} /></button>
+      <button class="round" onclick={() => { mkOpen = true; mkName = ""; newFile = false; }} aria-label="Nuevo"><Icon name="plus" size={20} /></button>
     {/if}
   </header>
 
@@ -375,6 +514,21 @@
         {#if searching}<Loader size={5} />{/if}
       </div>
     {/if}
+    <div class="fchips no-ptr">
+      {#each TYPES as t}
+        <button class:on={typeFilter === t.id} onclick={() => { haptic(); typeFilter = t.id; }}>{t.label}</button>
+      {/each}
+      <span class="fsep"></span>
+      {#each SORTS as o}
+        <button class="srt" class:on={sortBy === o.id} onclick={() => setSort(o.id)}>{o.label}</button>
+      {/each}
+    </div>
+    {#if adding}
+      <div class="adding" transition:slide={{ duration: motion(200) }}>
+        <Icon name="wand" size={16} />
+        <span>Toca archivos para agregarlos ({basket.files.length}). Puedes ir a otras carpetas.</span>
+      </div>
+    {/if}
   {/if}
 
   <div class="scroll">
@@ -387,6 +541,18 @@
             <Icon name="chevron" size={18} />
           </button>
         {/each}
+        {#if pins.length}
+          <p class="pins-label"><Icon name="star" size={13} /> Atajos</p>
+          {#each pins as p, i (p.path)}
+            <div class="pin-row rise" style="--d:{(roots.length + i) * 40}ms">
+              <button class="root pin" onclick={() => openPin(p)}>
+                <span class="letter pin-ico"><Icon name="folder" size={18} /></span>
+                <span class="rt"><b>{p.label}</b><small>{p.rootLabel} · {p.path.slice(p.root.length + 1) || "raíz"}</small></span>
+              </button>
+              <button class="unpin" onclick={() => { pins = pins.filter((x) => x.path !== p.path); saveKey("fxPins", pins); }} aria-label="Quitar atajo"><Icon name="close" size={15} /></button>
+            </div>
+          {/each}
+        {/if}
         {#if app.engines.some((e) => e.locked)}
           <p class="note"><Icon name="info" size={14} /> El FNF oficial (Android/data) se maneja desde su motor: Android no deja explorar esa carpeta libremente.</p>
         {/if}
@@ -410,7 +576,7 @@
               {#if selecting}
                 <span class="check" class:on>{#if on}<Icon name="check" size={14} stroke={3} />{/if}</span>
               {/if}
-              <span class="ico"><Icon name={kindIcon[k]} size={20} /></span>
+              <span class="ico"><Icon name={kindIcon[k]} size={20} />{#if !e.dir && inBasket(e.path)}<i class="in-basket"><Icon name="wand" size={10} /></i>{/if}</span>
               <span class="nm">
                 <b>{e.name}</b>
                 <small>{results ? e.path.slice((cwd || "").length + 1) : fileSub(e)}</small>
@@ -431,6 +597,18 @@
     </div>
   {/if}
 
+  {#if basket.files.length && cwd && !selecting && !clip}
+    <div class="basketbar" transition:fly={{ y: 60, duration: motion(260) }}>
+      <span class="bb-n"><Icon name="wand" size={17} /> {basket.files.length} para Spritesheet</span>
+      {#if adding}
+        <button class="btn-main" onclick={finishAdding}>Listo</button>
+      {:else}
+        <button class="ghost" onclick={startAdding}>+ Agregar</button>
+        <button class="btn-main" onclick={() => { haptic(); basketOpen = true; }}>Abrir</button>
+      {/if}
+    </div>
+  {/if}
+
   {#if selecting}
     <div class="selbar" in:fly={{ y: -10, duration: motion(220) }}>
       <button onclick={exitSelect} aria-label="Salir"><Icon name="close" size={19} /></button>
@@ -444,6 +622,8 @@
         <button onclick={askRename} disabled={picked.length !== 1}><Icon name="edit" size={19} /><span>Renombrar</span></button>
         <button onclick={() => (caseOpen = true)}><Icon name="tag" size={19} /><span>Aa / aa</span></button>
         {#if spriteable}<button class="spr" onclick={() => toSprite(pickedEntries)}><Icon name="wand" size={19} /><span>Spritesheet</span></button>{/if}
+        <button onclick={duplicate} disabled={busy || pickedEntries.some((e) => e.dir)}><Icon name="dupe" size={19} /><span>Duplicar</span></button>
+        <button onclick={copyPaths}><Icon name="clipboard" size={19} /><span>Copiar ruta</span></button>
         <button class="del" onclick={trashPicked} disabled={busy}><Icon name="trash" size={19} /><span>Borrar</span></button>
       </div>
     </div>
@@ -455,7 +635,7 @@
   {#if preview}
     {#if preview.kind === "img"}
       <div class="img-box"><img src={preview.url} alt="" /></div>
-      <p class="sub">{preview.w ? `${preview.w}×${preview.h} px · ` : ""}{formatBytes(preview.entry.size)}{preview.w > 4096 || preview.h > 4096 ? " · más de 4096 px: puede fallar en gama baja" : ""}</p>
+      <p class="sub">{preview.w ? `${preview.w}×${preview.h} px · ` : ""}{formatBytes(preview.entry.size)}{#if preview.w}{#if preview.w > 4096 || preview.h > 4096}<span class="res-warn"> · pasa de 4096 × 4096: puede ser un poco pesada</span>{:else}<span class="res-ok"> · tamaño bien para móvil</span>{/if}{/if}</p>
       <button class="btn btn-main full" onclick={() => { const p = preview; preview = null; toSprite(p.xml ? [p.entry, p.xml] : [p.entry]); }}>
         <Icon name="wand" size={17} /> {preview.xml ? "Abrir PNG + XML en Spritesheet Generator" : "Abrir en Spritesheet Generator"}
       </button>
@@ -498,10 +678,49 @@
   </div>
 </Sheet>
 
-<!-- Nueva carpeta -->
-<Sheet open={mkOpen} onClose={() => (mkOpen = false)} title="Nueva carpeta">
-  <input class="field" bind:value={mkName} placeholder="Nombre" onkeydown={(e) => e.key === "Enter" && doMkdir()} />
-  <button class="btn btn-main full" onclick={doMkdir} disabled={!mkName.trim()}>Crear</button>
+<!-- Nueva carpeta / archivo -->
+<Sheet open={mkOpen} onClose={() => (mkOpen = false)} title={newFile ? "Nuevo archivo" : "Nueva carpeta"}>
+  <div class="mk-seg">
+    <button class:on={!newFile} onclick={() => (newFile = false)}><Icon name="folder" size={16} /> Carpeta</button>
+    <button class:on={newFile} onclick={() => (newFile = true)}><Icon name="fileText" size={16} /> Archivo</button>
+  </div>
+  <input class="field" bind:value={mkName} placeholder={newFile ? "Ej. script.lua, data.json" : "Nombre"} onkeydown={(e) => e.key === "Enter" && (newFile ? doNewFile() : doMkdir())} />
+  {#if newFile}
+    <div class="mk-q">
+      {#each ["script.lua", "script.hx", "data.json", "notas.txt"] as q}<button onclick={() => (mkName = q)}>{q}</button>{/each}
+    </div>
+  {/if}
+  <button class="btn btn-main full" onclick={() => (newFile ? doNewFile() : doMkdir())} disabled={!mkName.trim()}>Crear</button>
+</Sheet>
+
+<!-- Cesta del Spritesheet: archivos y en qué herramienta abrirlos -->
+<Sheet open={basketOpen} onClose={() => (basketOpen = false)} title="¿Dónde lo abres?" subtitle="Spritesheet Generator · puedes juntar archivos de varias carpetas">
+  <div class="bk-files">
+    {#each basket.files as f (f.path)}
+      <div class="bk-f" transition:slide={{ duration: motion(200) }}>
+        <span class="bk-ext e-{f.ext}">{f.ext.toUpperCase()}</span>
+        <span class="bk-n"><b>{f.name}</b><small>{relFolder(f.folder)}</small></span>
+        <button onclick={() => { haptic(); removeFromBasket(f.path); if (!basket.files.length) basketOpen = false; }} aria-label="Quitar"><Icon name="close" size={15} /></button>
+      </div>
+    {/each}
+  </div>
+  <div class="bk-actions">
+    <button class="btn ghost" onclick={startAdding}><Icon name="plus" size={16} /> Importar otro archivo</button>
+    <button class="btn ghost" onclick={() => { clearBasket(); basketOpen = false; }}>Vaciar</button>
+  </div>
+  <p class="bk-label">Herramientas</p>
+  <div class="bk-tools">
+    {#each basketTools as t, i (t.id)}
+      {@const sc = toolScore(t, basketExts)}
+      <button class="bk-t" class:fit={sc >= 10} in:fly={{ y: 8, duration: motion(200), delay: motion(i * 30) }} onclick={() => openTool(t)}>
+        <span class="bk-tt"><b>{t.label}</b><small>{t.hint}</small></span>
+        <span class="bk-needs">
+          {#each t.needs as n}<i class:have={basketExts.includes(n)}>{n.toUpperCase()}</i>{/each}
+          {#each t.optional || [] as n}<i class="opt" class:have={basketExts.includes(n)}>{n.toUpperCase()}?</i>{/each}
+        </span>
+      </button>
+    {/each}
+  </div>
 </Sheet>
 
 {#if editing}
@@ -509,7 +728,7 @@
 {/if}
 
 {#if sprite}
-  <SpriteTool files={sprite.files} origin={sprite.origin} onClose={() => { sprite = null; load(); }} />
+  <SpriteTool files={sprite.files} origin={sprite.origin} tool={sprite.tool || ""} onClose={() => { sprite = null; clearBasket(); load(); }} />
 {/if}
 
 <style>
@@ -976,5 +1195,367 @@
       width: 640px;
       margin-left: -320px;
     }
+  }
+
+  .res-warn {
+    color: var(--warn);
+    font-weight: 700;
+  }
+
+  .res-ok {
+    color: var(--accent-3);
+  }
+
+  .fchips {
+    display: flex;
+    gap: 6px;
+    padding: 2px 16px 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .fchips button {
+    flex: none;
+    padding: 6px 11px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--line);
+    transition:
+      background 0.25s,
+      color 0.25s,
+      transform 0.25s var(--spring, ease);
+  }
+
+  .fchips button.on {
+    color: #0b0912;
+    background: var(--accent-3);
+    border-color: transparent;
+    transform: scale(1.04);
+  }
+
+  .fchips .srt.on {
+    background: var(--accent);
+  }
+
+  .fsep {
+    flex: none;
+    width: 1px;
+    margin: 4px 2px;
+    background: var(--line);
+  }
+
+  .adding {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 16px 8px;
+    padding: 9px 12px;
+    border-radius: 14px;
+    font-size: 0.8rem;
+    color: #0b0912;
+    background: linear-gradient(110deg, var(--accent-3), var(--accent));
+    animation: addPulse 2.4s ease-in-out infinite;
+  }
+
+  @keyframes addPulse {
+    50% {
+      filter: brightness(1.12);
+    }
+  }
+
+  .ico {
+    position: relative;
+  }
+
+  .in-basket {
+    position: absolute;
+    right: -5px;
+    bottom: -5px;
+    width: 17px;
+    height: 17px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: #0b0912;
+    background: var(--accent-3);
+    font-style: normal;
+    animation: popIn 0.3s var(--spring, ease) both;
+  }
+
+  @keyframes popIn {
+    from {
+      transform: scale(0);
+    }
+  }
+
+  .basketbar {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: calc(var(--bottom) + 6px);
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 9px 9px 14px;
+    border-radius: 20px;
+    background: var(--surface);
+    border: 1px solid rgba(46, 230, 255, 0.35);
+    box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.45);
+  }
+
+  .bb-n {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 700;
+    font-size: 0.86rem;
+  }
+
+  .basketbar button {
+    padding: 9px 13px;
+    border-radius: 13px;
+    font-weight: 800;
+    font-size: 0.82rem;
+  }
+
+  .pins-label,
+  .bk-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 14px 4px 6px;
+    font-size: 0.74rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .pin-row {
+    display: flex;
+    gap: 6px;
+    align-items: stretch;
+  }
+
+  .pin-row .root {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .pin-ico {
+    background: rgba(250, 204, 21, 0.18) !important;
+    color: #facc15;
+  }
+
+  .unpin {
+    flex: none;
+    width: 40px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    background: var(--card);
+    border: 1px solid var(--line);
+  }
+
+  .mk-seg {
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    margin-bottom: 10px;
+    border-radius: 13px;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .mk-seg button {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 9px;
+    border-radius: 10px;
+    font-weight: 800;
+    color: var(--muted);
+    transition:
+      background 0.25s,
+      color 0.25s;
+  }
+
+  .mk-seg button.on {
+    color: #0b0912;
+    background: var(--accent-3);
+  }
+
+  .mk-q {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0 4px;
+  }
+
+  .mk-q button {
+    padding: 6px 10px;
+    border-radius: 10px;
+    font-size: 0.76rem;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--line);
+  }
+
+  .bk-files {
+    display: grid;
+    gap: 7px;
+  }
+
+  .bk-f {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 8px 8px 10px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--line);
+  }
+
+  .bk-ext {
+    flex: none;
+    min-width: 44px;
+    padding: 5px 6px;
+    border-radius: 9px;
+    text-align: center;
+    font-size: 0.68rem;
+    font-weight: 900;
+    color: #0b0912;
+    background: #a49dbf;
+  }
+
+  .e-png {
+    background: #ff5fb0;
+  }
+
+  .e-xml {
+    background: #2ee6ff;
+  }
+
+  .e-json {
+    background: #facc15;
+  }
+
+  .e-ogg {
+    background: #4ade80;
+  }
+
+  .bk-n {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+  }
+
+  .bk-n b,
+  .bk-n small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bk-n small {
+    color: var(--muted);
+    font-size: 0.72rem;
+  }
+
+  .bk-f button {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: 10px;
+    color: var(--muted);
+  }
+
+  .bk-actions {
+    display: grid;
+    grid-template-columns: 1.6fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .bk-actions .btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .bk-tools {
+    display: grid;
+    gap: 7px;
+  }
+
+  .bk-t {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 12px;
+    border-radius: 15px;
+    text-align: left;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--line);
+    transition:
+      transform 0.25s var(--spring, ease),
+      border-color 0.25s;
+  }
+
+  .bk-t:active {
+    transform: scale(0.98);
+  }
+
+  .bk-t.fit {
+    border-color: rgba(46, 230, 255, 0.45);
+    background: linear-gradient(120deg, rgba(46, 230, 255, 0.1), rgba(179, 136, 255, 0.1));
+  }
+
+  .bk-tt {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+  }
+
+  .bk-tt small {
+    color: var(--muted);
+    font-size: 0.72rem;
+  }
+
+  .bk-needs {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 3px;
+    max-width: 92px;
+  }
+
+  .bk-needs i {
+    font-style: normal;
+    font-size: 0.6rem;
+    font-weight: 900;
+    padding: 3px 5px;
+    border-radius: 6px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .bk-needs i.have {
+    color: #0b0912;
+    background: var(--accent-3);
+  }
+
+  .bk-needs i.opt:not(.have) {
+    opacity: 0.6;
   }
 </style>

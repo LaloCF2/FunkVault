@@ -460,6 +460,7 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun downloadStatus(invoke: Invoke) {
+        DownloadService.restore(activity)
         val arr = JSONArray()
         for (j in DownloadService.jobs.values.sortedBy { it.created }) {
             val o = JSObject()
@@ -475,6 +476,7 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
             o.put("speed", j.speed)
             o.put("wifiOnly", j.wifiOnly)
             o.put("created", j.created)
+            o.put("conns", j.conns)
             arr.put(o)
         }
         val ret = JSObject()
@@ -500,6 +502,30 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
     fun resumeDownload(invoke: Invoke) {
         val a = invoke.parseArgs(IdArgs::class.java)
         a.id?.let { DownloadService.resume(activity, it) }
+        invoke.resolve(JSObject())
+    }
+
+    /** Empezar una descarga de cero (borra lo que llevaba). */
+    @Command
+    fun restartDownload(invoke: Invoke) {
+        val a = invoke.parseArgs(IdArgs::class.java)
+        a.id?.let { DownloadService.restart(activity, it) }
+        invoke.resolve(JSObject())
+    }
+
+    /** Quitarla de la lista y borrar lo que llevaba. */
+    @Command
+    fun discardDownload(invoke: Invoke) {
+        val a = invoke.parseArgs(IdArgs::class.java)
+        a.id?.let { DownloadService.discard(it) }
+        invoke.resolve(JSObject())
+    }
+
+    /** Cuántas descargas a la vez (1 a 4). */
+    @Command
+    fun setDownloadSlots(invoke: Invoke) {
+        val a = invoke.parseArgs(IdArgs::class.java)
+        DownloadService.slots = (a.id?.toIntOrNull() ?: 2).coerceIn(1, 4)
         invoke.resolve(JSObject())
     }
 

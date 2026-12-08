@@ -12,29 +12,14 @@
   import Icon from "./Icon.svelte";
   import Loader from "./Loader.svelte";
   import Sheet from "./Sheet.svelte";
+  import { TOOLS, toolScore, toolsFor, matchSource, altName } from "../lib/spritetools.svelte.js";
 
-  /** files: [{ path, name, ext }] · origin: carpeta de donde salieron (para aplicar el resultado). */
+  /** files: [{ path, name, ext }] (pueden ser de varias carpetas) · origin: carpeta principal. */
   let { files = [], origin = "", onClose, tool: startTool = "" } = $props();
 
-  const TOOLS = [
-    { id: "optimizador", label: "Optimizador PNG + XML", hint: "Quita frames repetidos, reacomoda y achica", needs: ["png", "xml"], map: { modImage: "png", modXML: "xml", jsonUpdateUpload: "json" } },
-    { id: "escaner", label: "Escáner de frames", hint: "Detecta los frames de un PNG sin XML", needs: ["png"], map: { imageInputScan: "png", jsonUpdateUpload: "json" } },
-    { id: "compresor", label: "Compresor de imágenes", hint: "Baja el peso del PNG", needs: ["png"], map: { imgCompresorUpload: "png" } },
-    { id: "atlas", label: "Animate Atlas → Sparrow", hint: "Animation.json + spritemaps (o .zip)", needs: ["json", "zip"], map: { atlasAllUpload: "*" } },
-    { id: "gif_xml", label: "GIF desde PNG + XML", hint: "Para enseñar la animación", needs: ["png", "xml"], map: { gifPngUpload: "png", gifXmlUpload: "xml" } },
-    { id: "audio", label: "Compresor de audio OGG", hint: "Canciones más ligeras (con BPM)", needs: ["ogg"], map: { audioUpload: "ogg*" } },
-    { id: "astc_xml", label: "Optimizador ASTC + XML", hint: "Texturas ASTC para móviles", needs: ["astc", "xml"], map: { modAstc: "astc", modXML: "xml" } },
-    { id: "png_to_astc", label: "PNG → ASTC", hint: "Convierte para gama baja", needs: ["png"], map: { pngFileInput: "png", xmlFileInput: "xml", jsonFileInput: "json" } },
-    { id: "index", label: "Inicio de la página", hint: "Todas las herramientas", needs: [], map: {} },
-  ];
-
   const exts = untrack(() => files.map((f) => f.ext));
-  function score(t) {
-    if (!t.needs.length) return 0;
-    const hit = t.needs.filter((n) => exts.includes(n)).length;
-    return hit === t.needs.length ? 10 + hit : hit;
-  }
-  const suggested = [...TOOLS].sort((a, b) => score(b) - score(a))[0];
+  const score = (t) => toolScore(t, exts);
+  const suggested = toolsFor(untrack(() => files))[0];
 
   let tool = $state(untrack(() => TOOLS.find((t) => t.id === startTool) || (files.length ? suggested : TOOLS[TOOLS.length - 1])));
   let pickOpen = $state(false);
@@ -44,12 +29,11 @@
   let fed = $state(false);
   let results = $state([]); // { name, path, size }
   let resultsOpen = $state(false);
-  let applying = $state("");
 
   function close() {
     onClose?.();
   }
-  $effect(() => onBack(() => (resultsOpen ? (resultsOpen = false) : pickOpen ? (pickOpen = false) : close())));
+  $effect(() => onBack(() => (importOf ? (importOf = null) : resultsOpen ? (resultsOpen = false) : pickOpen ? (pickOpen = false) : close())));
 
   let src = $derived(local ? `/sprites/${tool.id}.html` : `${WEB.spritesheet}${tool.id === "index" ? "" : tool.id + ".html"}`);
 
@@ -134,9 +118,12 @@
       const clean = String(name || "resultado").replace(/[\\/:*?"<>|]/g, "_");
       const path = `${dirs().toEdit}/Resultados/${clean}`;
       await api.fsWriteB64(path, toB64(buf));
-      results = [{ name: clean, path, size: buf.byteLength, zip: /\.zip$/i.test(clean) }, ...results.filter((r) => r.path !== path)];
+      const r = { name: clean, path, size: buf.byteLength, zip: /\.zip$/i.test(clean), done: false };
+      results = [r, ...results.filter((x) => x.path !== path)];
       haptic("confirm");
-      toast(`Guardado: ${clean}`, "ok", { label: "Ver", run: () => (resultsOpen = true) });
+      // Si vino de archivos del explorador, se ofrece ponerlo de una vez donde estaban.
+      if (files.length) openImport(r);
+      else toast(`Guardado: ${clean}`, "ok", { label: "Ver", run: () => (resultsOpen = true) });
     } catch (e) {
       toast("No se pudo guardar el resultado: " + errorText(e), "error");
     }
@@ -191,32 +178,66 @@
     setTimeout(() => feed(w, d), 400);
   }
 
-  // ---------- Resultados ----------
-  async function applyZip(r) {
-    if (!origin) return;
-    applying = r.path;
-    try {
-      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-      const done = await api.fsApplyZip(r.path, origin, `${dirs().backups}/Spritesheets/${stamp}`);
-      haptic("confirm");
-      toast(`${done.length} archivo(s) puestos en la carpeta (los anteriores en Respaldos/Spritesheets)`);
-    } catch (e) {
-      toast(errorText(e), "error");
+  // ---------- Importar: reemplazar el original o guardar al lado con otro nombre ----------
+  let importOf = $state(null); // { result, rows: [{ entry, name, ext, src, mode, newName, folder }] }
+  let importing = $state(false);
+  const folderOf = (p) => p.split("/").slice(0, -1).join("/");
+  const shortFolder = (p) => p.split("/").slice(-2).join("/");
+
+  async function openImport(r) {
+    let items = [{ name: r.name, entry: "" }];
+    if (r.zip) {
+      try {
+        items = (await api.fsZipList(r.path))
+          .filter((i) => !/informe_optimizacion\.txt$/i.test(i.name) && !/\.(txt|md)$/i.test(i.name))
+          .map((i) => ({ name: i.name.split("/").pop(), entry: i.name }));
+      } catch (e) {
+        toast(errorText(e), "error");
+        return;
+      }
     }
-    applying = "";
+    const used = new Set();
+    const rows = items.map((it) => {
+      const src = matchSource(it.name, files.filter((f) => !used.has(f.path)));
+      if (src) used.add(src.path);
+      const ext = (it.name.split(".").pop() || "").toLowerCase();
+      const folder = src ? folderOf(src.path) : origin || (files[0] ? folderOf(files[0].path) : "");
+      return { ...it, ext, src, mode: src ? "replace" : folder ? "rename" : "skip", newName: src ? altName(src.name) : it.name, folder };
+    });
+    importOf = { result: r, rows };
   }
 
-  async function copyTo(r) {
-    if (!origin) return;
-    applying = r.path;
-    try {
-      await api.fsTransfer([r.path], origin, true);
-      toast(`Copiado a ${origin.split("/").pop()}`);
-    } catch (e) {
-      toast(errorText(e), "error");
+  async function doImport() {
+    const imp = importOf;
+    if (!imp) return;
+    importing = true;
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    const backup = `${dirs().backups}/Spritesheets/${stamp}`;
+    let ok = 0;
+    for (const row of imp.rows) {
+      if (row.mode === "skip") continue;
+      const name = row.newName.trim().replace(/[\\/:*?"<>|]/g, "_");
+      const dest = row.mode === "replace" && row.src ? row.src.path : `${row.folder}/${name}`;
+      if (!name && row.mode !== "replace") continue;
+      try {
+        await api.fsPlace(imp.result.path, row.entry, dest, backup);
+        ok++;
+      } catch (e) {
+        toast(`${row.name}: ${errorText(e)}`, "error");
+      }
     }
-    applying = "";
+    importing = false;
+    if (ok) {
+      imp.result.done = true;
+      results = [...results];
+      haptic("confirm");
+      const replaced = imp.rows.some((r) => r.mode === "replace");
+      toast(`${ok} archivo(s) importados${replaced ? " (los originales en Respaldos/Spritesheets)" : ""}`);
+    }
+    importOf = null;
   }
+
+  // ---------- Resultados ----------
 </script>
 
 <div class="st" in:fly={{ y: 40, duration: motion(280) }}>
@@ -235,7 +256,7 @@
 
   {#if files.length}
     <div class="chips no-ptr">
-      {#each files as f}<span class="chip">{f.name}</span>{/each}
+      {#each files as f}<span class="chip" title={f.path}>{f.name}</span>{/each}
     </div>
   {/if}
 
@@ -268,17 +289,42 @@
     <div class="res-row" transition:slide={{ duration: motion(200) }}>
       <Icon name={r.zip ? "archive" : "file"} size={19} />
       <span class="rr"><b>{r.name}</b><small>{formatBytes(r.size)}</small></span>
-      {#if origin && r.zip}
-        <button class="mini btn-main" onclick={() => applyZip(r)} disabled={applying === r.path}>{applying === r.path ? "…" : "Aplicar al mod"}</button>
-      {:else if origin}
-        <button class="mini" onclick={() => copyTo(r)} disabled={applying === r.path}>Copiar a la carpeta</button>
+      {#if files.length || origin}
+        <button class="mini" class:btn-main={!r.done} onclick={() => { resultsOpen = false; openImport(r); }}>{r.done ? "Importado" : "Importar"}</button>
       {/if}
     </div>
   {:else}
     <p class="empty">Cuando la página descargue algo (el .zip optimizado, un XML, un GIF…), aparece aquí.</p>
   {/each}
-  {#if origin && results.some((r) => r.zip)}
-    <p class="empty">«Aplicar al mod» pone el PNG y el XML del .zip en {origin.split("/").pop()}; los que había se guardan en Respaldos/Spritesheets.</p>
+  {#if (files.length || origin) && results.length}
+    <p class="empty">«Importar» pone cada archivo donde estaba el original (o al lado con otro nombre). Lo que se reemplaza se guarda en Respaldos/Spritesheets.</p>
+  {/if}
+</Sheet>
+
+<Sheet open={Boolean(importOf)} onClose={() => !importing && (importOf = null)} title="Importar resultado" subtitle={importOf ? `${importOf.result.name} · elige qué hacer con cada archivo` : ""}>
+  {#if importOf}
+    <div class="imp">
+      {#each importOf.rows as row, i (row.entry + row.name + i)}
+        <div class="imp-row" class:off={row.mode === "skip"} in:fly={{ y: 10, duration: motion(220), delay: motion(i * 40) }}>
+          <div class="imp-top">
+            <span class="ext e-{row.ext}">{row.ext.toUpperCase()}</span>
+            <span class="imp-n"><b>{row.name}</b><small>{row.src ? `Original: ${row.src.name} · ${shortFolder(row.folder)}` : row.folder ? `Sin original · ${shortFolder(row.folder)}` : "No sé dónde va"}</small></span>
+          </div>
+          <div class="imp-seg">
+            {#if row.src}<button class:on={row.mode === "replace"} onclick={() => { haptic(); row.mode = "replace"; }}>Reemplazar</button>{/if}
+            {#if row.folder}<button class:on={row.mode === "rename"} onclick={() => { haptic(); row.mode = "rename"; }}>{row.src ? "Con otro nombre" : "Guardar ahí"}</button>{/if}
+            <button class:on={row.mode === "skip"} onclick={() => { haptic(); row.mode = "skip"; }}>No</button>
+          </div>
+          {#if row.mode === "rename"}
+            <input class="field small-field" bind:value={row.newName} transition:slide={{ duration: motion(180) }} />
+          {/if}
+        </div>
+      {/each}
+    </div>
+    <button class="btn-main imp-go" onclick={doImport} disabled={importing || importOf.rows.every((r) => r.mode === "skip")}>
+      {#if importing}<Loader size={5} color="#fff" />{:else}<Icon name="download" size={17} /> Importar {importOf.rows.filter((r) => r.mode !== "skip").length}{/if}
+    </button>
+    <p class="empty">También queda una copia en FunkVault/Para editar/Resultados.</p>
   {/if}
 </Sheet>
 
@@ -491,5 +537,119 @@
     font-weight: 800;
     background: var(--card-strong);
     white-space: nowrap;
+  }
+
+  .imp {
+    display: grid;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .imp-row {
+    padding: 11px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--line);
+    transition: opacity 0.25s;
+  }
+
+  .imp-row.off {
+    opacity: 0.5;
+  }
+
+  .imp-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .ext {
+    flex: none;
+    min-width: 44px;
+    padding: 5px 6px;
+    border-radius: 9px;
+    text-align: center;
+    font-size: 0.68rem;
+    font-weight: 900;
+    color: #0b0912;
+    background: #a49dbf;
+  }
+
+  .e-png {
+    background: #ff5fb0;
+  }
+
+  .e-xml {
+    background: #2ee6ff;
+  }
+
+  .e-json {
+    background: #facc15;
+  }
+
+  .e-ogg {
+    background: #4ade80;
+  }
+
+  .imp-n {
+    min-width: 0;
+    display: grid;
+  }
+
+  .imp-n b,
+  .imp-n small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .imp-n small {
+    color: var(--muted);
+    font-size: 0.72rem;
+  }
+
+  .imp-seg {
+    display: flex;
+    gap: 4px;
+    margin-top: 9px;
+    padding: 3px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .imp-seg button {
+    flex: 1;
+    padding: 8px 4px;
+    border-radius: 9px;
+    font-size: 0.76rem;
+    font-weight: 800;
+    color: var(--muted);
+    transition:
+      background 0.25s,
+      color 0.25s;
+  }
+
+  .imp-seg button.on {
+    color: #0b0912;
+    background: var(--accent-3);
+  }
+
+  .imp-go {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 14px;
+    border-radius: 16px;
+    font-weight: 800;
+  }
+
+  .small-field {
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 8px;
+    padding: 10px 12px;
+    font-size: 0.86rem;
   }
 </style>

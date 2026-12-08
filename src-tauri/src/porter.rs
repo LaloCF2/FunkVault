@@ -1057,7 +1057,7 @@ pub fn sprites_impl(dir: &Path) -> (usize, Vec<Issue>) {
         }
         if let Some((pw, ph)) = size {
             if pw > 4096 || ph > 4096 {
-                out.push(issue("warn", rel, 0, format!("El PNG mide {pw}×{ph}: más de 4096 puede fallar en gama baja")));
+                out.push(issue("warn", rel, 0, format!("El PNG mide {pw}×{ph}: pasa de 4096 × 4096, puede ser un poco pesado (hasta 4096 está bien)")));
             }
         }
     }

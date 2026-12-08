@@ -25,12 +25,12 @@
   ];
 
   const news = [
-    "Mods del FNF oficial desde su Data Folder",
-    "Instalar desde un archivo del celular",
-    "Aviso si bajas con datos (o espera al Wi-Fi)",
-    "Buscar qué mod hace que el juego se cierre",
-    "Temas y tarjetas de motor con hasta 5 colores",
-    "MediaFire arreglado y todo más fluido",
+    "Descargas mucho más rápidas, varias a la vez",
+    "Si pausas, cancelas o se corta, sigue donde se quedó",
+    "Soporte para .rar",
+    "Rayitas para ordenar mods en el FNF oficial",
+    "Avisos cuando tus mods de GameBanana se actualizan",
+    "Historial de descargas",
   ];
 
   $effect(() => onBack(() => (step > 0 ? go(step - 1) : true)));
