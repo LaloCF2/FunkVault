@@ -26,7 +26,8 @@
   let frame = $state(null);
   let local = $state(true); // la página viene dentro de la app
   let loading = $state(true);
-  let fed = $state(false);
+  // La página en la que está el usuario (puede cambiarla con los botones de la propia página).
+  let page = $state(untrack(() => tool));
   let results = $state([]); // { name, path, size }
   let resultsOpen = $state(false);
 
@@ -49,10 +50,19 @@
 
   function pickTool(t) {
     haptic();
-    tool = t;
     pickOpen = false;
+    if (t.id === page.id) return;
+    const same = t.id === tool.id; // la dirección del marco no cambia: hay que recargarlo a mano
+    tool = t;
+    page = t;
     loading = true;
-    fed = false;
+    if (same && frame) {
+      try {
+        frame.contentWindow.location.replace(new URL(src, location.href).href);
+      } catch {
+        frame.src = src;
+      }
+    }
   }
 
   // ---------- Pasar archivos a la página ----------
@@ -67,12 +77,34 @@
     return new w.File([bytes], f.name, { type: MIME[f.ext] || "application/octet-stream" });
   }
 
-  async function feed(w, d) {
-    if (!files.length || fed) return;
-    fed = true;
+  /** Qué herramienta es la página que se acaba de abrir en el marco. */
+  function pageOf(w) {
+    try {
+      const name = (w.location.pathname.split("/").pop() || "").replace(/\.html$/i, "");
+      const id = name || "index";
+      return TOOLS.find((t) => t.id === id) || { id, label: "Otra herramienta de la página", needs: [], map: {} };
+    } catch {
+      return null;
+    }
+  }
+
+  // Cada página que se abre (aunque sea desde los botones de la propia página) recibe los archivos.
+  async function feed(w, d, t) {
+    if (!files.length || w.__fvFed) return;
+    w.__fvFed = true;
+    // Al abrir una sesión del historial de la página no se le pasan los archivos encima.
+    // (la página quita el ?loadSession= de la dirección al abrir; la de la navegación lo conserva)
+    let first = w.location.href;
+    try {
+      first = w.performance.getEntriesByType("navigation")[0]?.name || first;
+    } catch {
+      /* nada */
+    }
+    if (/[?&]loadSession=/.test(first)) return;
+    if (!Object.keys(t.map).length) return;
     const used = new Set();
     let n = 0;
-    for (const [id, want] of Object.entries(tool.map)) {
+    for (const [id, want] of Object.entries(t.map)) {
       const input = d.getElementById(id);
       if (!input) continue;
       let list;
@@ -98,8 +130,8 @@
         toast(`No pude pasar ${list[0].name}: ${errorText(e)}`, "error");
       }
     }
-    if (n) toast(`${n} archivo(s) cargados en ${tool.label}`);
-    else if (files.length) toast("Esta herramienta no usa esos archivos: elige otra arriba", "error");
+    if (n) toast(`${n} archivo(s) cargados en ${t.label}`);
+    else toast("Esta herramienta no usa esos archivos: elige otra arriba", "error");
   }
 
   // ---------- Atrapar lo que la página descarga ----------
@@ -175,7 +207,10 @@
     } catch {
       /* nada */
     }
-    setTimeout(() => feed(w, d), 400);
+    const now = pageOf(w);
+    if (now) page = now;
+    const t = page;
+    setTimeout(() => feed(w, d, t), 400);
   }
 
   // ---------- Importar: reemplazar el original o guardar al lado con otro nombre ----------
@@ -245,7 +280,7 @@
     <button class="round" onclick={close} aria-label="Cerrar"><Icon name="back" size={22} stroke={2.2} /></button>
     <button class="tool" onclick={() => (pickOpen = true)}>
       <span class="t-ico"><Icon name="wand" size={17} /></span>
-      <span class="t-txt"><b>{tool.label}</b><small>Spritesheet Generator · toca para cambiar</small></span>
+      <span class="t-txt"><b>{page.label}</b><small>Spritesheet Generator · toca para cambiar</small></span>
       <Icon name="down" size={16} />
     </button>
     <button class="round res" onclick={() => (resultsOpen = true)} aria-label="Resultados">
@@ -276,7 +311,7 @@
   <div class="tools">
     {#each TOOLS as t}
       {@const s = score(t)}
-      <button class="tl" class:on={tool.id === t.id} class:fit={files.length && s >= 10} onclick={() => pickTool(t)}>
+      <button class="tl" class:on={page.id === t.id} class:fit={files.length && s >= 10} onclick={() => pickTool(t)}>
         <b>{t.label}</b>
         <small>{t.hint}{files.length && s >= 10 ? " · sirve con tus archivos" : ""}</small>
       </button>
