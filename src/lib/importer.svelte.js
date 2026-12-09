@@ -1,6 +1,6 @@
 // Flujo de instalación desde un archivo: analizar → elegir mods y motor → instalar.
 // (Las descargas las hace la cola de Android; ver downloads.svelte.js)
-import { api, onProgress, log, errorText } from "./api.js";
+import { api, onProgress, log, errorText, formatBytes } from "./api.js";
 import { scan, toast, app, dirs, engineInfo } from "./store.svelte.js";
 import { refreshLibrary } from "./downloads.svelte.js";
 import { originFor } from "./origins.js";
@@ -99,6 +99,12 @@ function fail(e, where) {
  * @param temp true si es una copia temporal (se borra al terminar).
  */
 export async function importLocal(path, name, temp = false, source = "Archivo del móvil") {
+  // Un .apk también es un .zip por dentro (con assets/), pero no es un mod: solo se instala.
+  if (/\.apk$/i.test(name || path)) {
+    job.active = false;
+    installApk(path);
+    return;
+  }
   reset(name, source);
   await ensureListener();
   job.archivePath = path;
@@ -193,7 +199,18 @@ export async function install(picks, engine, folder, replace = false, baseVersio
         }
         dest = `${engine.path}/${folder}/${dest.split("/").pop()}`;
       }
-      job.installed.push({ name: pick.name, dest });
+      const item = { name: pick.name, dest, added: [], missing: [] };
+      // Mods que venían dentro de un juego de PC: se completa lo que les falte (semana, escenarios).
+      if (job.analysis?.full_game && (pick.kind === "psych" || pick.kind === "psych1") && !saf.safPath(dest)) {
+        try {
+          const c = await api.modComplete(dest, pick.name);
+          item.added = c.added || [];
+          item.missing = c.missing || [];
+        } catch (e) {
+          log("warn", `No se pudo completar ${pick.name}: ${errorText(e)}`);
+        }
+      }
+      job.installed.push(item);
     } catch (e) {
       const msg = errorText(e);
       if (/ya existe/i.test(msg)) {
@@ -216,7 +233,7 @@ async function finishInstall(engine) {
   job.engine = { path: engine.path, name: engine.name };
   if (job.origin) clearByOrigin(job.origin);
   if (job.temp) api.deleteTemp(job.archivePath);
-  else if (app.settings.deleteAfterInstall && job.archivePath.includes("/FunkVault/")) {
+  else if (app.settings.deleteAfterInstall && job.archivePath.startsWith(dirs().base + "/")) {
     await api.deleteDownload(job.archivePath).catch(() => {});
     refreshLibrary();
   }
@@ -294,7 +311,20 @@ export async function convertPc(o) {
     });
     if (token !== currentInstall) return "cancelled";
     if (o.icon) await api.writePackPng(res.dest, o.icon).catch((e) => log("error", "pack.png: " + errorText(e)));
-    job.installed.push({ name: o.name, dest: res.dest });
+    job.installed.push({ name: o.name, dest: res.dest, added: res.added || [], missing: res.missing || [] });
+    for (const a of res.added || []) log("info", `PC → mod: se agregó ${a}`);
+    for (const m of res.missing || []) log("warn", `PC → mod: ${m}`);
+    // Optimizar un poco (sin perder calidad): PNG más ligeros, si se pidió.
+    if (o.optimize && token === currentInstall) {
+      job.stage = "optimize";
+      try {
+        const r = await api.optimizePngs("opt-" + job.id, res.dest, `${dirs().backups}/Optimizados/${o.name}`);
+        if (r?.available && r.before > r.after)
+          job.installed[job.installed.length - 1].added.push(`${r.improved} PNG optimizados sin perder calidad: ${formatBytes(r.before - r.after)} menos`);
+      } catch (e) {
+        log("warn", "No se pudieron optimizar los PNG: " + errorText(e));
+      }
+    }
     await finishInstall(o.engine);
     return "ok";
   } catch (e) {
@@ -321,7 +351,39 @@ export async function installApkFromArchive(entry) {
   }
 }
 
+// ---------- APK: siempre se instala (nunca se importa como mod) ----------
+// Antes de abrir el instalador se muestra qué es: nombre, versión, ícono, si es juego de FNF
+// o una app normal, y si ya lo tienes instalado.
+export const apkAsk = $state({ open: false, path: "", info: null, kind: null, loading: false, error: "" });
+
 export async function installApk(path) {
+  apkAsk.open = true;
+  apkAsk.path = path;
+  apkAsk.info = null;
+  apkAsk.kind = null;
+  apkAsk.error = "";
+  apkAsk.loading = true;
+  const [info, kind] = await Promise.all([
+    api.native("apkInfo", { path }).catch((e) => {
+      apkAsk.error = errorText(e);
+      return null;
+    }),
+    api.apkKind(path).catch(() => null),
+  ]);
+  if (apkAsk.path !== path) return false;
+  apkAsk.info = info;
+  apkAsk.kind = kind;
+  apkAsk.loading = false;
+  return true;
+}
+
+export async function confirmApk() {
+  const path = apkAsk.path;
+  apkAsk.open = false;
+  return launchInstaller(path);
+}
+
+async function launchInstaller(path) {
   try {
     const r = await api.native("installApk", { path });
     if (r?.needsPermission) {

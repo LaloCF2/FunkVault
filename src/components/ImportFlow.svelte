@@ -63,6 +63,9 @@
   // ---------- Mod de PC ----------
   let pcOpen = $state(false);
   let pcName = $state("");
+  let pcOptimize = $state(false);
+  let pngOk = $state(false);
+  api.pngAvailable().then((v) => (pngOk = Boolean(v)));
   let pcIcon = $state(null); // base64 de 150×150
   let pcIconIdx = $state(0);
   let pcIconBusy = $state(false);
@@ -118,6 +121,7 @@
       replace,
       icon: pcIcon,
       baseVersion: info?.baseVersion || "",
+      optimize: pngOk && pcOptimize,
     });
     if (res === "exists") replace = false;
   }
@@ -185,6 +189,7 @@
   const stageText = {
     copying: "Recibiendo el archivo…",
     analyze: "Revisando qué trae el comprimido…",
+    optimize: "Optimizando sus PNG (sin perder calidad)…",
   };
 </script>
 
@@ -292,6 +297,10 @@
                   </label>
                 </div>
               {/if}
+              <p class="soft">Al convertir le completo lo que falte: su semana con las canciones que trae y los escenarios que piden sus charts. Si le falta un personaje, te aviso.</p>
+              {#if pngOk}
+                <label class="replace"><input type="checkbox" bind:checked={pcOptimize} /> Optimizar sus PNG (sin perder calidad, tarda un poco más)</label>
+              {/if}
               <button class="btn btn-main full big" disabled={!engine || !pcName.trim() || (exists && !replace)} onclick={doConvert}>
                 <Icon name="wand" size={18} /> Convertir e instalar en {info?.fullName || "…"}
               </button>
@@ -375,6 +384,18 @@
         <h3>¡Listo!</h3>
         {#each job.installed as it}
           <p class="installed">{it.name}<small>{it.dest}</small></p>
+          {#if it.added?.length || it.missing?.length}
+            <div class="check-box" class:ok={!it.missing?.length}>
+              {#if it.added?.length}
+                <p><Icon name="wand" size={18} /> Le completé lo que le faltaba:</p>
+                <ul>{#each it.added as a}<li class="ok">{a}</li>{/each}</ul>
+              {/if}
+              {#if it.missing?.length}
+                <p><Icon name="alert" size={18} /> Esto no se puede inventar, revísalo:</p>
+                <ul>{#each it.missing as m}<li class="warn">{m}</li>{/each}</ul>
+              {/if}
+            </div>
+          {/if}
         {/each}
         {#if job.checking}
           <p class="check-line"><Loader size={5} /> Revisando archivos y scripts…</p>

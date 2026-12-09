@@ -15,9 +15,9 @@ function nat(cmd, args = {}) {
 }
 
 /** Se llama después de buscar motores. */
-export function registerEngines(list, root) {
+export function registerEngines(list, base) {
   engines.clear();
-  tempDir = root ? `${root}/FunkVault/.temp/fnf` : "";
+  tempDir = base ? `${base}/.temp/fnf` : "";
   for (const e of list) {
     if (!e.locked || !e.pkg) continue;
     const marker = `/Android/data/${e.pkg}`;
@@ -253,6 +253,43 @@ export async function withLocalCopy(path, fn, { syncBack = false } = {}) {
   } finally {
     invoke("delete_temp", { path: work }).catch(() => {});
   }
+}
+
+/** Copia de trabajo para ver y editar un mod con el explorador normal.
+ *  Al terminar, syncWorkCopy regresa al juego solo lo que cambió. */
+export async function openWorkCopy(path) {
+  const p = safPath(path);
+  if (!p) return null;
+  if (!tempDir) throw new Error("Sin carpeta temporal");
+  const work = `${tempDir}/edit-${Date.now()}`;
+  const local = await copyOut(path, `${work}/mods`);
+  const before = await invoke("fs_snapshot", { path: local });
+  return { pkg: p.pkg, rel: p.rel, local, work, before };
+}
+
+/** Regresa al juego lo que cambió en la copia de trabajo y la borra. Devuelve { copied, deleted }. */
+export async function syncWorkCopy(wc, onProgress = null) {
+  const after = await invoke("fs_snapshot", { path: wc.local });
+  const old = new Map(wc.before.map(([r, size, t]) => [r, `${size}:${t}`]));
+  const now = new Set(after.map(([r]) => r));
+  const changed = after.filter(([r, size, t]) => old.get(r) !== `${size}:${t}`).map(([r]) => r);
+  const removed = wc.before.map(([r]) => r).filter((r) => !now.has(r));
+  let done = 0;
+  const total = changed.length + removed.length;
+  try {
+    for (const r of changed) {
+      const parent = [wc.rel, ...r.split("/").slice(0, -1)].join("/");
+      await nat("safCopyIn", { pkg: wc.pkg, local: `${wc.local}/${r}`, to: parent });
+      onProgress?.(++done, total);
+    }
+    for (const r of removed) {
+      await nat("safDelete", { pkg: wc.pkg, rel: `${wc.rel}/${r}` }).catch(() => {});
+      onProgress?.(++done, total);
+    }
+  } finally {
+    invoke("delete_temp", { path: wc.work }).catch(() => {});
+  }
+  return { copied: changed.length, deleted: removed.length };
 }
 
 export async function readText(path, max = 2_000_000) {

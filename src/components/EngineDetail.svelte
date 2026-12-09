@@ -343,10 +343,46 @@
     toolsMod = mod;
   }
 
-  function exploreMod(mod) {
+  // En el FNF oficial (carpeta con candado) se trabaja sobre una copia y al salir se regresa lo que cambió.
+  let workCopy = $state(null);
+  let workBusy = $state("");
+
+  async function exploreMod(mod) {
     actionMod = null;
     toolsMod = null;
-    explorerAt = { path: modPath(mod), root: { path: modPath(mod), label: mod.title } };
+    if (!engine.locked) {
+      explorerAt = { path: modPath(mod), root: { path: modPath(mod), label: mod.title } };
+      return;
+    }
+    workBusy = `Preparando los archivos de ${mod.title}…`;
+    try {
+      const wc = await safApi.openWorkCopy(modPath(mod));
+      workCopy = { ...wc, title: mod.title };
+      explorerAt = { path: wc.local, root: { path: wc.local, label: `${mod.title} · se guarda en el juego al salir` } };
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    workBusy = "";
+  }
+
+  async function closeExplorer() {
+    explorerAt = null;
+    const wc = workCopy;
+    workCopy = null;
+    if (wc) {
+      workBusy = "Guardando tus cambios en el juego…";
+      try {
+        const r = await safApi.syncWorkCopy(wc, (n, t) => (workBusy = `Guardando tus cambios en el juego… ${n}/${t}`));
+        if (r.copied || r.deleted) {
+          haptic("confirm");
+          toast(`Cambios guardados en ${wc.title}: ${r.copied} archivo(s)${r.deleted ? `, ${r.deleted} borrado(s)` : ""}`);
+        }
+      } catch (e) {
+        toast("No se pudieron guardar los cambios: " + errorText(e), "error");
+      }
+      workBusy = "";
+    }
+    load();
   }
 
   // ---------- FNF oficial (carpeta Android/data con candado) ----------
@@ -539,8 +575,94 @@
     return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
   }
 
+  // ---------- _polymod_meta.json (FNF oficial / V-Slice) ----------
+  const POLY = "_polymod_meta.json";
+  let poly = $state(null); // { title, description, contributors, mod_version, api_version, extra }
+
+  async function readModFile(path) {
+    return safApi.safPath(path) ? safApi.readText(path) : api.fsReadText(path);
+  }
+  async function writeModFile(path, text) {
+    return safApi.safPath(path) ? safApi.writeText(path, text) : api.fsWriteText(path, text);
+  }
+
+  /** api_version de otro mod del juego que sí tenga el archivo (así coincide con la versión del juego). */
+  async function guessApiVersion(except) {
+    for (const m of mods) {
+      if (m.id === except.id) continue;
+      try {
+        const v = JSON.parse(await readModFile(`${modPath(m)}/${POLY}`))?.api_version;
+        if (v) return { v: String(v), from: m.title || m.id };
+      } catch {
+        /* sigue */
+      }
+    }
+    return { v: "0.6.3", from: "" };
+  }
+
+  async function openPoly(mod) {
+    packMod = mod;
+    packBusy = true;
+    poly = null;
+    let raw = "";
+    try {
+      raw = await readModFile(`${modPath(mod)}/${POLY}`);
+    } catch {
+      raw = "";
+    }
+    packRaw = raw;
+    let j = {};
+    try {
+      j = raw ? JSON.parse(raw.replace(/^\uFEFF/, "").replace(/,\s*([}\]])/g, "$1")) : {};
+    } catch {
+      toast(`El ${POLY} tenía errores; se va a guardar uno nuevo`, "error");
+    }
+    const { title = "", description = "", contributors = [], mod_version = "1.0.0", api_version = "", ...extra } = j;
+    const guess = api_version ? null : await guessApiVersion(mod);
+    poly = {
+      title: String(title || mod.title || mod.id),
+      description: String(description || ""),
+      contributors: (Array.isArray(contributors) ? contributors : []).map((c) => (c?.role ? `${c.name} - ${c.role}` : c?.name || "")).filter(Boolean).join("\n"),
+      mod_version: String(mod_version || "1.0.0"),
+      api_version: String(api_version || guess.v),
+      apiFrom: guess ? guess.from || "ninguno" : "",
+      extra,
+      isNew: !raw,
+    };
+    packBusy = false;
+  }
+
+  async function savePoly() {
+    const mod = packMod;
+    packBusy = true;
+    const contributors = poly.contributors
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        const [name, ...role] = l.split(" - ");
+        return role.length ? { name: name.trim(), role: role.join(" - ").trim() } : { name: name.trim() };
+      });
+    const out = { ...poly.extra, title: poly.title.trim() || mod.id, description: poly.description.trim(), contributors, api_version: poly.api_version.trim(), mod_version: poly.mod_version.trim() || "1.0.0" };
+    try {
+      if (packRaw) await writeModFile(`${modPath(mod)}/${POLY}.bak`, packRaw).catch(() => {});
+      await writeModFile(`${modPath(mod)}/${POLY}`, JSON.stringify(out, null, 2));
+      mod.title = out.title;
+      mod.description = out.description;
+      haptic("confirm");
+      toast(`${POLY} guardado`);
+      packMod = null;
+      poly = null;
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    packBusy = false;
+  }
+
   async function openPack(mod) {
     actionMod = null;
+    if (isVslice) return openPoly(mod);
+    poly = null;
     packMod = mod;
     packBusy = true;
     try {
@@ -1306,9 +1428,9 @@
       {#if creatorOn()}
         <p class="menu-label"><Icon name="wand" size={13} /> Modo creador</p>
         <button class="accent-text" onclick={() => openTools(actionMod)}><i><Icon name="sliders" size={18} /></i>Herramientas de porter</button>
-        {#if !engine.locked}<button onclick={() => exploreMod(actionMod)}><i><Icon name="folderOpen" size={18} /></i>Ver y editar sus archivos</button>{/if}
+        <button onclick={() => exploreMod(actionMod)}><i><Icon name="folderOpen" size={18} /></i>Ver y editar sus archivos</button>
         <button onclick={() => openAudit(actionMod)}><i><Icon name="wand" size={18} /></i>Revisar optimización</button>
-        <button onclick={() => openPack(actionMod)}><i><Icon name="edit" size={18} /></i>Editar pack.json</button>
+        <button onclick={() => openPack(actionMod)}><i><Icon name="edit" size={18} /></i>Editar {isVslice ? "_polymod_meta.json" : "pack.json"}</button>
         <div class="row2">
           <button onclick={() => openCompare(actionMod)}><i><Icon name="compare" size={18} /></i>Comparar versiones</button>
           <button onclick={() => openPng(actionMod)}><i><Icon name="compress" size={18} /></i>Comprimir PNG</button>
@@ -1348,8 +1470,37 @@
 </Sheet>
 
 <!-- Editar pack.json (Modo creador) -->
-<Sheet open={Boolean(packMod)} onClose={() => (packMod = null)} title="Editar pack.json">
-  {#if packMod}
+<Sheet open={Boolean(packMod) && isVslice} onClose={() => { packMod = null; poly = null; }} title="Editar _polymod_meta.json">
+  {#if packMod && isVslice}
+    {#if !poly}
+      <div class="loading-apps"><Loader /></div>
+    {:else}
+      {#if poly.isNew}<p class="sheet-sub">Este mod no lo tenía: sin este archivo el FNF oficial no lo carga. Se crea al guardar.</p>{/if}
+      <p class="label">Título (se ve en el menú de mods)</p>
+      <input class="field" bind:value={poly.title} placeholder={packMod.id} />
+      <p class="label">Descripción</p>
+      <textarea class="field area" bind:value={poly.description} rows="3" placeholder="Port por…"></textarea>
+      <p class="label">Créditos (uno por línea: Nombre - rol)</p>
+      <textarea class="field area" bind:value={poly.contributors} rows="3" placeholder={"LaloCF - Port\nAutor - Mod original"}></textarea>
+      <div class="row">
+        <div style="flex:1">
+          <p class="label">Versión del mod</p>
+          <input class="field" bind:value={poly.mod_version} placeholder="1.0.0" />
+        </div>
+        <div style="flex:1">
+          <p class="label">api_version</p>
+          <input class="field" bind:value={poly.api_version} placeholder="0.6.3" />
+        </div>
+      </div>
+      <p class="sheet-sub">api_version tiene que coincidir con lo que pide tu versión del juego; si no, no lo carga.{poly.apiFrom === "ninguno" ? " No encontré otro mod con este archivo: puse uno común, revísalo." : poly.apiFrom ? ` Lo copié de «${poly.apiFrom}», que sí lo tiene.` : ""}</p>
+      <button class="btn btn-main full" onclick={savePoly} disabled={packBusy}>{packBusy ? "Guardando…" : "Guardar _polymod_meta.json"}</button>
+      <p class="sheet-sub">{packRaw ? "Se guarda una copia del anterior como _polymod_meta.json.bak. " : ""}Otros campos que tenga se respetan.</p>
+    {/if}
+  {/if}
+</Sheet>
+
+<Sheet open={Boolean(packMod) && !isVslice} onClose={() => (packMod = null)} title="Editar pack.json">
+  {#if packMod && !isVslice}
     <div class="pack-prev" style="--pc:{pack.color}">
       {#if packMod.icon}<img src={packMod.icon} alt="" />{:else}<div class="letter">{(pack.name || packMod.id).slice(0, 1).toUpperCase()}</div>{/if}
       <div>
@@ -1708,8 +1859,12 @@
   />
 {/if}
 
+{#if workBusy}
+  <div class="work-busy" transition:fade={{ duration: motion(160) }}><Loader label={workBusy} /></div>
+{/if}
+
 {#if explorerAt}
-  <FileExplorer start={explorerAt} onClose={() => { explorerAt = null; load(); }} />
+  <FileExplorer start={explorerAt} onClose={closeExplorer} />
 {/if}
 
 {#if spriteOpen}
@@ -1717,6 +1872,15 @@
 {/if}
 
 <style>
+  .work-busy {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: grid;
+    place-items: center;
+    background: rgba(8, 6, 14, 0.82);
+  }
+
   .panel {
     position: fixed;
     inset: 0;

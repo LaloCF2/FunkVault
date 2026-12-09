@@ -411,6 +411,8 @@ pub fn build_map(entries: &[Entry], root: &str) -> HashMap<String, String> {
 pub struct PcResult {
     pub dest: String,
     pub files: u64,
+    pub added: Vec<String>,
+    pub missing: Vec<String>,
 }
 
 #[tauri::command]
@@ -477,12 +479,14 @@ pub async fn pc_convert<R: Runtime>(
         if let Some(m) = &meta {
             let _ = crate::engines::write_meta(&dest, m);
         }
+        // Lo que le falta (semana, escenarios) se crea; lo que no se puede inventar se avisa.
+        let done = complete_mod(&dest, name.trim());
         if folder == "mods" {
             let engine = PathBuf::from(&engine_path);
             let mod_name = name.trim().to_string();
             let _ = crate::modslist::update(&engine, |l| crate::modslist::set(l, &mod_name, true));
         }
-        Ok(PcResult { dest: dest.to_string_lossy().to_string(), files })
+        Ok(PcResult { dest: dest.to_string_lossy().to_string(), files, added: done.added, missing: done.missing })
     })
     .await
     .map_err(|e| format!("Error interno: {e}"))?;
@@ -505,4 +509,206 @@ pub fn write_pack_png(mod_path: String, b64: String) -> Result<(), String> {
         return Err("Imagen no válida".into());
     }
     fs::write(dir.join("pack.png"), bytes).map_err(|e| format!("No se pudo guardar pack.png: {e}"))
+}
+
+// ---------- Completar lo que le falta a un mod convertido ----------
+
+/// Escenarios y personajes que ya vienen con el juego base (no hace falta crearlos).
+const BASE_STAGES: &[&str] = &["stage", "spooky", "philly", "limo", "mall", "mallevil", "school", "schoolevil", "tank"];
+const BASE_CHARS: &[&str] = &[
+    "bf", "bf-car", "bf-christmas", "bf-pixel", "bf-pixel-dead", "bf-dead", "bf-holding-gf", "gf", "gf-car", "gf-christmas", "gf-pixel", "gf-tankmen",
+    "dad", "spooky", "monster", "monster-christmas", "pico", "pico-player", "mom", "mom-car", "parents-christmas", "senpai", "senpai-angry", "spirit",
+    "tankman", "tankman-player", "pico-speaker", "face",
+];
+
+#[derive(Serialize, Default)]
+pub struct Completed {
+    /// Lo que se agregó ("weeks/Mod.json", "stages/x.json"…).
+    pub added: Vec<String>,
+    /// Lo que falta y no se puede inventar (personajes sin imágenes, etc.).
+    pub missing: Vec<String>,
+}
+
+fn song_title(id: &str) -> String {
+    id.split(['-', '_', ' '])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Lee el primer chart de una canción: (player1, player2, gf, stage).
+fn chart_info(dir: &Path) -> Option<(String, String, String, String)> {
+    let rd = fs::read_dir(dir).ok()?;
+    let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x.eq_ignore_ascii_case("json")).unwrap_or(false)).collect();
+    files.sort();
+    for p in files {
+        let name = p.file_name()?.to_string_lossy().to_lowercase();
+        if name.starts_with("events") || name.contains("dialogue") || name.contains("meta") {
+            continue;
+        }
+        let text = fs::read_to_string(&p).ok()?;
+        let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}')).ok()?;
+        let song = v.get("song").filter(|s| s.is_object()).unwrap_or(&v);
+        let s = |k: &str| song.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let gf = if !s("gfVersion").is_empty() { s("gfVersion") } else { s("player3") };
+        return Some((s("player1"), s("player2"), gf, s("stage")));
+    }
+    None
+}
+
+fn health_icon(dest: &Path, ch: &str) -> String {
+    let p = dest.join("characters").join(format!("{ch}.json"));
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|t| crate::util::json_string_field(&t, "healthicon"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| if ch.is_empty() { "face".into() } else { ch.to_string() })
+}
+
+/// Revisa un mod de Psych y crea lo que le falta: semana con sus canciones y escenarios.
+pub fn complete_mod(dest: &Path, mod_name: &str) -> Completed {
+    let mut out = Completed::default();
+    // Canciones: carpetas de data/ con charts, o de songs/ con Inst.
+    let mut songs: Vec<String> = Vec::new();
+    for base in ["data", "songs"] {
+        let Ok(rd) = fs::read_dir(dest.join(base)) else { continue };
+        for e in rd.flatten() {
+            if !e.path().is_dir() {
+                continue;
+            }
+            let id = e.file_name().to_string_lossy().to_string();
+            let low = id.to_lowercase();
+            if ["characters", "stages", "weeks", "shaders", "scripts", "dialogue"].contains(&low.as_str()) {
+                continue;
+            }
+            let has = fs::read_dir(e.path())
+                .map(|r| {
+                    r.flatten().any(|f| {
+                        let n = f.file_name().to_string_lossy().to_lowercase();
+                        if base == "data" { n.ends_with(".json") } else { n.starts_with("inst") }
+                    })
+                })
+                .unwrap_or(false);
+            if has && !songs.iter().any(|s| s.eq_ignore_ascii_case(&id)) {
+                songs.push(id);
+            }
+        }
+    }
+    songs.sort();
+
+    // Semana: si no hay ninguna, una con todas las canciones.
+    let weeks_dir = dest.join("weeks");
+    let has_week = fs::read_dir(&weeks_dir)
+        .map(|r| r.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().ends_with(".json")))
+        .unwrap_or(false);
+    let mut chars_needed: Vec<String> = Vec::new();
+    let mut stages_needed: Vec<String> = Vec::new();
+    let mut week_songs = Vec::new();
+    for id in &songs {
+        let info = chart_info(&dest.join("data").join(id));
+        let (p1, p2, gf, stage) = info.unwrap_or_default();
+        for c in [&p1, &p2, &gf] {
+            if !c.is_empty() && !chars_needed.contains(c) {
+                chars_needed.push(c.clone());
+            }
+        }
+        if !stage.is_empty() && !stages_needed.contains(&stage) {
+            stages_needed.push(stage.clone());
+        }
+        week_songs.push(serde_json::json!([song_title(id), health_icon(dest, &p2), [146, 113, 253]]));
+    }
+    if !has_week && !week_songs.is_empty() {
+        let first = songs.first().and_then(|s| chart_info(&dest.join("data").join(s))).unwrap_or_default();
+        let week = serde_json::json!({
+            "songs": week_songs,
+            "hiddenUntilUnlocked": false,
+            "hideFreeplay": false,
+            "weekBackground": if first.3.is_empty() { "stage".to_string() } else { first.3.clone() },
+            "difficulties": "",
+            "weekCharacters": [if first.1.is_empty() { "dad".to_string() } else { first.1.clone() }, "bf", "gf"],
+            "storyName": mod_name,
+            "weekName": mod_name,
+            "freeplayColor": [146, 113, 253],
+            "hideStoryMode": false,
+            "weekBefore": "tutorial",
+            "startUnlocked": true
+        });
+        let file = format!("{}.json", mod_name.trim().replace(['/', '\\'], "_"));
+        if fs::create_dir_all(&weeks_dir).is_ok() && fs::write(weeks_dir.join(&file), serde_json::to_string_pretty(&week).unwrap_or_default()).is_ok() {
+            out.added.push(format!("weeks/{file} (semana con {} canción(es))", songs.len()));
+        }
+    }
+
+    // Escenarios que piden los charts y no existen.
+    for st in &stages_needed {
+        let low = st.to_lowercase();
+        if BASE_STAGES.contains(&low.as_str()) || dest.join("stages").join(format!("{st}.json")).exists() {
+            continue;
+        }
+        let stage = serde_json::json!({
+            "directory": "",
+            "defaultZoom": 0.9,
+            "isPixelStage": false,
+            "boyfriend": [770, 100],
+            "girlfriend": [400, 130],
+            "opponent": [100, 100],
+            "hide_girlfriend": false,
+            "camera_boyfriend": [0, 0],
+            "camera_opponent": [0, 0],
+            "camera_girlfriend": [0, 0],
+            "camera_speed": 1
+        });
+        if fs::create_dir_all(dest.join("stages")).is_ok()
+            && fs::write(dest.join("stages").join(format!("{st}.json")), serde_json::to_string_pretty(&stage).unwrap_or_default()).is_ok()
+        {
+            out.added.push(format!("stages/{st}.json (posiciones normales; acomódalas si se ven raras)"));
+        }
+    }
+
+    // Personajes: no se pueden inventar (necesitan sus imágenes), solo se avisa.
+    for c in &chars_needed {
+        let low = c.to_lowercase();
+        if BASE_CHARS.contains(&low.as_str()) || dest.join("characters").join(format!("{c}.json")).exists() {
+            continue;
+        }
+        out.missing.push(format!("Personaje «{c}»: no trae characters/{c}.json (en PC a veces va dentro del código)"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod complete_tests {
+    use super::*;
+
+    #[test]
+    fn makes_week_and_stage() {
+        let d = std::env::temp_dir().join(format!("fv-complete-{}", util::now_ms()));
+        fs::create_dir_all(d.join("data/my-song")).unwrap();
+        fs::create_dir_all(d.join("songs/my-song")).unwrap();
+        fs::write(d.join("songs/my-song/Inst.ogg"), b"x").unwrap();
+        fs::write(d.join("data/my-song/my-song-hard.json"), r#"{"song":{"player1":"bf","player2":"villain","gfVersion":"gf","stage":"darkroom"}}"#).unwrap();
+        let r = complete_mod(&d, "Mi Mod");
+        assert!(d.join("weeks/Mi Mod.json").exists());
+        assert!(d.join("stages/darkroom.json").exists());
+        assert_eq!(r.missing.len(), 1);
+        let week = fs::read_to_string(d.join("weeks/Mi Mod.json")).unwrap();
+        assert!(week.contains("My Song"));
+        let _ = fs::remove_dir_all(&d);
+    }
+}
+
+/// Completar un mod ya instalado (semana y escenarios que falten).
+#[tauri::command]
+pub async fn mod_complete(mod_path: String, name: String) -> Result<Completed, String> {
+    let dir = PathBuf::from(&mod_path);
+    if !dir.is_dir() || mod_path.contains("..") || !mod_path.contains("/mods/") {
+        return Err("No se encontró la carpeta del mod".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || Ok(complete_mod(&dir, &name)))
+        .await
+        .map_err(|e| format!("Error interno: {e}"))?
 }

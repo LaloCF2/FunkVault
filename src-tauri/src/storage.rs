@@ -144,6 +144,8 @@ const NATIVE_ALLOWED: &[&str] = &[
     "requestNotifications",
     "notificationsEnabled",
     "installApk",
+    "apkInfo",
+    "appDirs",
     "canInstallApks",
     "openInstallSettings",
     "shareFile",

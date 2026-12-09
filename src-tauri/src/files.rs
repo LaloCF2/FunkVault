@@ -53,14 +53,29 @@ pub struct FsEntry {
     pub ext: String,
     /// Cantidad de cosas adentro (solo carpetas).
     pub count: Option<usize>,
+    /// Medidas de un PNG (leídas de su encabezado, sin abrir la imagen).
+    pub dims: Option<(u32, u32)>,
+}
+
+/// Ancho y alto de un PNG leyendo solo sus primeros 24 bytes.
+fn png_dims(p: &Path) -> Option<(u32, u32)> {
+    let mut f = fs::File::open(p).ok()?;
+    let mut b = [0u8; 24];
+    f.read_exact(&mut b).ok()?;
+    if &b[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    Some((u32::from_be_bytes([b[16], b[17], b[18], b[19]]), u32::from_be_bytes([b[20], b[21], b[22], b[23]])))
 }
 
 fn entry_of(p: &Path) -> Option<FsEntry> {
     let meta = fs::metadata(p).ok()?;
     let name = p.file_name()?.to_string_lossy().to_string();
     let dir = meta.is_dir();
+    let ext = if dir { String::new() } else { name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() };
     Some(FsEntry {
-        ext: if dir { String::new() } else { name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() },
+        dims: if ext == "png" { png_dims(p) } else { None },
+        ext,
         count: if dir { fs::read_dir(p).ok().map(|r| r.count()) } else { None },
         name,
         path: p.to_string_lossy().to_string(),
@@ -176,48 +191,53 @@ pub async fn fs_read_b64(path: String, max: Option<u64>) -> Result<String, Strin
     .map_err(|e| format!("Error interno: {e}"))?
 }
 
-/// Igual que fs_read_b64 pero devuelve los bytes tal cual (ArrayBuffer en JS):
-/// sin base64 ni JSON, usa ~4 veces menos memoria con imágenes grandes.
+/// Un pedazo del archivo en base64 (para pasar archivos grandes sin juntar todo en memoria).
+/// Devuelve (pedazo, tamaño total del archivo).
 #[tauri::command]
-pub async fn fs_read_bytes(path: String, max: Option<u64>) -> Result<tauri::ipc::Response, String> {
+pub async fn fs_read_b64_range(path: String, offset: u64, len: u64) -> Result<(String, u64), String> {
+    use std::io::{Seek, SeekFrom};
     let p = check(&path)?;
-    let max = max.unwrap_or(200_000_000);
     tauri::async_runtime::spawn_blocking(move || {
-        let meta = fs::metadata(&p).map_err(|e| format!("No se pudo leer: {e}"))?;
-        if meta.len() > max {
-            return Err(format!("El archivo pesa más de {} MB", max / 1_000_000));
+        let mut f = fs::File::open(&p).map_err(|e| format!("No se pudo leer: {e}"))?;
+        let total = f.metadata().map_err(|e| format!("No se pudo leer: {e}"))?.len();
+        if offset >= total {
+            return Ok((String::new(), total));
         }
-        let bytes = fs::read(&p).map_err(|e| format!("No se pudo leer: {e}"))?;
-        Ok(tauri::ipc::Response::new(bytes))
+        let want = len.min(8 * 1048576).min(total - offset);
+        f.seek(SeekFrom::Start(offset)).map_err(|e| format!("No se pudo leer: {e}"))?;
+        let mut buf = vec![0u8; want as usize];
+        f.read_exact(&mut buf).map_err(|e| format!("No se pudo leer: {e}"))?;
+        Ok((util::base64(&buf), total))
     })
     .await
     .map_err(|e| format!("Error interno: {e}"))?
 }
 
-/// Guarda bytes crudos. La ruta va en el encabezado `x-path` (codificada con encodeURIComponent).
+/// Guarda por pedazos: el primero crea un temporal, los siguientes se pegan y el último lo deja en su lugar.
 #[tauri::command]
-pub async fn fs_write_bytes(request: tauri::ipc::Request<'_>) -> Result<String, String> {
-    let raw = request
-        .headers()
-        .get("x-path")
-        .and_then(|v| v.to_str().ok())
-        .ok_or("Falta la ruta")?;
-    let path = util::url_decode(raw);
+pub async fn fs_write_b64_part(path: String, b64: String, first: bool, last: bool) -> Result<String, String> {
     let p = check_mut(&path)?;
-    let data = match request.body() {
-        tauri::ipc::InvokeBody::Raw(b) => b.clone(),
-        _ => return Err("Datos no válidos".into()),
-    };
     tauri::async_runtime::spawn_blocking(move || {
+        let data = util::base64_decode(&b64).ok_or("Datos no válidos")?;
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let tmp = p.with_file_name(format!(".{}.fvtmp", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-        fs::write(&tmp, &data).map_err(|e| format!("No se pudo guardar: {e}"))?;
-        fs::rename(&tmp, &p).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("No se pudo guardar: {e}")
-        })?;
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let tmp = p.with_file_name(format!(".{name}.fvpart"));
+        let mut f = if first {
+            fs::File::create(&tmp)
+        } else {
+            fs::OpenOptions::new().append(true).open(&tmp)
+        }
+        .map_err(|e| format!("No se pudo guardar: {e}"))?;
+        f.write_all(&data).map_err(|e| format!("No se pudo guardar: {e}"))?;
+        drop(f);
+        if last {
+            fs::rename(&tmp, &p).map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                format!("No se pudo guardar: {e}")
+            })?;
+        }
         Ok(p.to_string_lossy().to_string())
     })
     .await
@@ -708,4 +728,37 @@ mod tests {
         assert!(base.join("img/BF-2.xml").is_file());
         let _ = fs::remove_dir_all(&base);
     }
+}
+
+/// Lista de (ruta relativa, tamaño, modificado en ms) de todos los archivos de una carpeta.
+/// Sirve para saber qué cambió en una copia de trabajo y regresar solo eso.
+#[tauri::command]
+pub async fn fs_snapshot(path: String) -> Result<Vec<(String, u64, u64)>, String> {
+    let root = check(&path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(rd) = fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                let Ok(m) = e.metadata() else { continue };
+                if m.is_dir() {
+                    stack.push(p);
+                } else if let Ok(rel) = p.strip_prefix(&root) {
+                    let mtime = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    out.push((rel.to_string_lossy().replace('\\', "/"), m.len(), mtime));
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("Error interno: {e}"))?
 }

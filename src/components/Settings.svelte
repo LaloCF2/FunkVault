@@ -11,11 +11,35 @@
   import { creator, unlock, lock } from "../lib/creator.svelte.js";
   import { replaceState } from "$app/navigation";
   import { haptic } from "../lib/haptics.js";
+  import Sheet from "./Sheet.svelte";
+  import Loader from "./Loader.svelte";
+  import { relocate, busyDownloads, STORAGE_LOCS, storageBase } from "../lib/relocate.js";
 
   let { onClose, onSuggest } = $props();
 
   const s = $derived(app.settings);
   let creatorName = $state(app.settings.creatorName || "");
+
+  // ---------- Carpeta de FunkVault ----------
+  let moveTo = $state(null);
+  let moving = $state(null); // { done, total }
+  let moveErr = $state("");
+
+  async function doMove() {
+    const loc = moveTo;
+    moveErr = "";
+    moving = { done: 0, total: 0 };
+    try {
+      await relocate(loc.id, (done, total) => (moving = { done, total }));
+      haptic("confirm");
+      toast(`Listo: FunkVault ahora vive en ${loc.label}. Reiniciando…`);
+      moveTo = null;
+      setTimeout(() => location.reload(), 900);
+    } catch (e) {
+      moveErr = errorText(e);
+    }
+    moving = null;
+  }
 
   async function checkNow() {
     updates.checking = true;
@@ -165,6 +189,18 @@
     {/if}
   </div>
 
+  <h3>Carpeta de FunkVault</h3>
+  <div class="group locs">
+    <p class="loc-intro">Aquí van descargas, papelera, respaldos, resultados y todo lo de FunkVault. Al cambiarla se muda todo.</p>
+    {#each STORAGE_LOCS as loc (loc.id)}
+      {@const on = (s.storageLoc || "visible") === loc.id}
+      <button class="loc" class:on onclick={() => !on && ((moveTo = loc), (moveErr = ""))}>
+        <span class="dot">{#if on}<Icon name="check" size={13} stroke={3.2} />{/if}</span>
+        <span class="lt"><b>{loc.label}{loc.id === "visible" ? " · predeterminada" : ""}</b><small>{loc.hint}</small><code>{storageBase(loc.id).replace(app.root, "") || "/"}</code></span>
+      </button>
+    {/each}
+  </div>
+
   <h3>Apariencia</h3>
   <div class="group pad">
     <p class="label"><Icon name="moon" size={16} /> Tema</p>
@@ -276,6 +312,23 @@
     <button class="ver" onclick={tapVersion}>v{updates.current}</button>
   </footer>
 </Panel>
+
+<Sheet open={Boolean(moveTo)} onClose={() => !moving && (moveTo = null)} title="¿Mudar la carpeta?">
+  {#if moveTo}
+    <p class="mv-sub">De <code>{storageBase().replace(app.root, "")}</code> a <code>{storageBase(moveTo.id).replace(app.root, "")}</code>. Se mueve todo: descargas, papelera, respaldos y resultados.</p>
+    {#if moveTo.app}<p class="mv-warn"><Icon name="alert" size={15} /> Esta carpeta es de la app: si desinstalas FunkVault, Android la borra con todo adentro.</p>{/if}
+    {#if busyDownloads().length}<p class="mv-warn"><Icon name="alert" size={15} /> Tienes {busyDownloads().length} descarga(s) a medias: termínalas o quítalas primero.</p>{/if}
+    {#if moveErr}<p class="mv-warn">{moveErr}</p>{/if}
+    {#if moving}
+      <div class="mv-prog"><Loader size={6} /> {moving.total ? `Copiando ${moving.done} de ${moving.total} archivos…` : "Moviendo…"}</div>
+    {:else}
+      <div class="mv-row">
+        <button class="mv-ghost" onclick={() => (moveTo = null)}>Cancelar</button>
+        <button class="mv-go" onclick={doMove} disabled={busyDownloads().length > 0}>Mudar todo</button>
+      </div>
+    {/if}
+  {/if}
+</Sheet>
 
 {#if askKey}
   <div class="key-back" role="presentation" onclick={() => (askKey = false)}>
@@ -481,6 +534,126 @@
 
   .group > :global(* + *) {
     border-top: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .locs {
+    padding: 6px;
+  }
+
+  .loc-intro {
+    padding: 8px 10px 4px;
+    color: var(--muted);
+    font-size: 0.82rem;
+    line-height: 1.45;
+  }
+
+  .loc {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    width: 100%;
+    padding: 12px 10px;
+    border-radius: 14px;
+    text-align: left;
+    color: var(--text);
+    background: transparent;
+    transition: background 0.2s ease;
+  }
+
+  .loc.on {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+
+  .loc .dot {
+    width: 22px;
+    height: 22px;
+    flex: none;
+    margin-top: 1px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: #0b0912;
+    border: 2px solid var(--line);
+    transition: background 0.2s ease, border-color 0.2s ease;
+  }
+
+  .loc.on .dot {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .lt b {
+    display: block;
+    font-size: 0.92rem;
+  }
+
+  .lt small {
+    display: block;
+    color: var(--muted);
+    font-size: 0.78rem;
+    line-height: 1.35;
+  }
+
+  .lt code,
+  .mv-sub code {
+    font-size: 0.72rem;
+    color: var(--accent-3);
+    word-break: break-all;
+  }
+
+  .mv-sub {
+    color: var(--muted);
+    font-size: 0.88rem;
+    line-height: 1.5;
+  }
+
+  .mv-warn {
+    display: flex;
+    gap: 8px;
+    margin: 10px 0;
+    padding: 10px 12px;
+    border-radius: 14px;
+    color: #ffd8a8;
+    background: rgba(255, 209, 102, 0.1);
+    font-size: 0.85rem;
+    line-height: 1.45;
+  }
+
+  .mv-prog {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 14px;
+    font-weight: 600;
+  }
+
+  .mv-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .mv-row button {
+    flex: 1;
+    padding: 13px;
+    border-radius: 15px;
+    font-weight: 800;
+  }
+
+  .mv-ghost {
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--line);
+  }
+
+  .mv-go {
+    color: #0b0912;
+    background: linear-gradient(120deg, var(--accent), var(--accent-3));
+    border: 0;
+  }
+
+  .mv-go:disabled {
+    opacity: 0.4;
   }
 
   .pad {

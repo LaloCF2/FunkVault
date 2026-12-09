@@ -27,18 +27,28 @@
   let expanded = $state(false);
 
   async function load() {
+    const want = id;
     error = "";
     try {
-      mod = await profile(id);
+      const m = await profile(want);
+      if (want === id) mod = m; // si ya abriste otro mod, esta respuesta se ignora
     } catch (e) {
+      if (want !== id) return;
       error = errorText(e);
-      log("error", `GameBanana mod ${id}: ${error}`);
+      log("error", `GameBanana mod ${want}: ${error}`);
     }
   }
 
   $effect(() => {
     const want = id;
-    if (want) untrack(() => load());
+    if (!want) return;
+    // Al cambiar de mod se limpia todo (si no, se quedaban las capturas del anterior).
+    untrack(() => {
+      mod = null;
+      expanded = false;
+      queued = {};
+      load();
+    });
   });
 
   let queued = $state({});
@@ -72,11 +82,13 @@
       <div class="skel line short"></div>
     {:else}
       {#if mod.images.length}
-        <div class="gallery rise">
-          {#each mod.images as img}
-            <img src={img} alt="" loading="lazy" decoding="async" />
-          {/each}
-        </div>
+        {#key mod.id}
+          <div class="gallery rise">
+            {#each mod.images as img}
+              <img src={img} alt="" loading="lazy" decoding="async" />
+            {/each}
+          </div>
+        {/key}
       {/if}
 
       <h2 class="rise" style="--d:60ms">{mod.name}</h2>

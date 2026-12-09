@@ -558,7 +558,7 @@ pub fn delete_temp<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), St
         path.starts_with(&base) || path.contains("/cache/imports/") || path.contains("/cache/downloads/")
     };
     // Copias de trabajo de FunkVault (por ejemplo, mods del FNF oficial para revisarlos).
-    let fv_temp = path.contains("/FunkVault/.temp/");
+    let fv_temp = path.contains("/FunkVault/.temp/") || path.contains("/.FunkVault/.temp/");
     if !(allowed(&cache) || allowed(&data) || fv_temp) || path.contains("..") {
         return Err("Ruta temporal no permitida".into());
     }
@@ -600,4 +600,50 @@ mod pack_tests {
         assert!(!ensure_pack_json(&b));
         let _ = fs::remove_dir_all(&base);
     }
+}
+
+#[derive(Serialize, Default)]
+pub struct ApkKind {
+    /// Hecho con Haxe/Lime (como los juegos de FNF).
+    pub game: bool,
+    /// Pistas de qué base es ("psych", "codename", "vslice"…), si se nota.
+    pub engine: String,
+    pub files: usize,
+}
+
+/// Mira por dentro un APK (es un .zip) para saber si es un juego de FNF o una app normal.
+#[tauri::command]
+pub async fn apk_kind(path: String) -> Result<ApkKind, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = std::fs::File::open(&path).map_err(|e| format!("No se pudo abrir el APK: {e}"))?;
+        let mut z = zip::ZipArchive::new(f).map_err(|_| "El APK está dañado o no es un APK".to_string())?;
+        let mut out = ApkKind { files: z.len(), ..Default::default() };
+        let mut haxe = false;
+        let mut fnf = false;
+        for i in 0..z.len() {
+            let Ok(e) = z.by_index_raw(i) else { continue };
+            let n = e.name().to_lowercase();
+            if n.ends_with("libapplicationmain.so") || n.ends_with("liblime.so") || n.contains("/lime.ndll") {
+                haxe = true;
+            }
+            if n.starts_with("assets/assets/shared/") || n.starts_with("assets/assets/songs/") || n.starts_with("assets/manifest/") || n.contains("funkin") {
+                fnf = true;
+            }
+            if out.engine.is_empty() {
+                if n.contains("psych") {
+                    out.engine = "psych".into();
+                } else if n.contains("codename") {
+                    out.engine = "codename".into();
+                } else if n.contains("pslice") || n.contains("p-slice") {
+                    out.engine = "pslice".into();
+                } else if n.contains("novaflare") {
+                    out.engine = "nova".into();
+                }
+            }
+        }
+        out.game = haxe || fnf;
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("Error interno: {e}"))?
 }

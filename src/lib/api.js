@@ -1,5 +1,5 @@
 // Puente entre la interfaz y el código Rust/Kotlin.
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import * as saf from "./saf.js";
 
@@ -44,7 +44,8 @@ async function demoCall(cmd, args = {}) {
   if (cmd === "storage_status") return demo.status;
   if (cmd === "scan_engines") return demo.engines;
   if (cmd === "list_mods") return /Codename/.test(args.enginePath || "") ? { ...demo.mods, mods: demo.mods.mods.map((m) => ({ ...m, title: "CN " + m.title })) } : demo.mods;
-  if (cmd === "list_apps") return { apps: [] };
+  if (cmd === "list_apps")
+    return { apps: [{ package: "com.shadowmario.psychengine", label: "Psych Engine", icon: null }, { package: "com.leather128.pslice", label: "P-Slice Engine", icon: null }] };
   if (cmd === "fb_count") return (args.paths || []).length;
   if (cmd === "http_text" && /firebaseio\.com\/downloads/.test(args.url || "")) {
     // Estadísticas de ejemplo (ids de mods de prueba).
@@ -59,6 +60,8 @@ async function demoCall(cmd, args = {}) {
     { name: "VS Hex V3.zip", path: "/demo/VS Hex V3.zip", size: 182000000, modified: Date.now() - 3600e3, kind: "zip" },
     { name: "Psych Engine 1.0.4.apk", path: "/demo/psych.apk", size: 96000000, modified: Date.now() - 86400e3, kind: "apk" },
   ];
+  if (cmd === "native_call" && args.cmd === "apkInfo")
+    return { package: "com.shadowmario.psychengine", label: "Psych Engine", version: "1.0.4", icon: null, installed: "1.0.3" };
   if (cmd === "native_call") return { jobs: [] };
   if (cmd === "mods_usage") return demo.mods.mods.map((m, i) => ({ ...m, size: (i + 1) * 48e6, files: 300 * (i + 1) }));
   if (cmd === "fv_read_text") return "";
@@ -78,6 +81,7 @@ async function demoCall(cmd, args = {}) {
       { name: "script.lua", path: `${at}/script.lua`, dir: false, size: 1200, modified: Date.now(), ext: "lua", count: null },
     ];
   }
+  if (cmd === "apk_kind") return { game: true, engine: "psych", files: 900 };
   if (cmd === "analyze_archive")
     return { supported: true, full_game: false, warnings: [], apks: [], candidates: [{ name: "VS Hex V3", prefix: "", kind: "psych", title: "VS Hex V3", signals: ["Trae pack.json (formato de Psych Engine)"], files: 120, size: 182000000, meta: null }] };
   if (cmd === "fs_zip_list") return [{ name: "BOYFRIEND.png", size: 1200000 }, { name: "BOYFRIEND.xml", size: 80000 }, { name: "informe_optimizacion.txt", size: 900 }];
@@ -86,11 +90,21 @@ async function demoCall(cmd, args = {}) {
     if (/\.xml$/i.test(args.path || "")) return btoa('<?xml version="1.0"?><TextureAtlas imagePath="BOYFRIEND.png"><SubTexture name="idle0000" x="0" y="0" width="2" height="2"/></TextureAtlas>');
     return "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR42mP8z8Dwn4EIwDiqkL4KAcT9GO0U4BxoAAAAAElFTkSuQmCC";
   }
-  if (cmd === "fs_read_bytes") {
-    const b = atob(await demoCall("fs_read_b64", args));
-    const u = new Uint8Array(b.length);
-    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
-    return u.buffer;
+  if (cmd === "fs_read_b64_range") {
+    // Pruebas: window.__fvDemoFile = Uint8Array con un archivo real
+    const real = typeof window !== "undefined" && (window.__fvDemoFiles?.[args.path.split("/").pop()] || window.__fvDemoFile);
+    if (real) {
+      const part = real.subarray(args.offset, args.offset + args.len);
+      let bin = "";
+      for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
+      return [btoa(bin), real.length];
+    }
+    const all = atob(await demoCall("fs_read_b64", args));
+    return [btoa(all.slice(args.offset, args.offset + args.len)), all.length];
+  }
+  if (cmd === "fs_write_b64_part") {
+    if (args.last) window.__fvSaved = [...(window.__fvSaved || []), args.path];
+    return args.path;
   }
   if (cmd === "fs_write_b64") {
     window.__fvSaved = [...(window.__fvSaved || []), args.path];
@@ -166,6 +180,7 @@ export const api = {
   takePendingImport: () => call("take_pending_import"),
   /** Comandos de Android (descargas, notificaciones, APK, compartir). */
   native: (cmd, args = {}) => call("native_call", { cmd, args }),
+  fvMoveDir: (from, to) => call("fv_move_dir", { from, to }),
 
   scanEngines: (root, extraPaths) => call("scan_engines", { root, extraPaths }),
   listMods: (enginePath, folder) =>
@@ -200,6 +215,8 @@ export const api = {
   httpText: (url) => call("http_text", { url }),
   fbCount: (paths) => call("fb_count", { paths }),
   analyze: (path) => call("analyze_archive", { path }),
+  apkKind: (path) => call("apk_kind", { path }),
+  modComplete: (modPath, name) => call("mod_complete", { modPath, name }),
   install: (args) => call("install_mod", args),
   extractAll: (id, archivePath, destDir) => call("extract_all", { id, archivePath, destDir }),
   extractEntry: (archivePath, entry, destDir) => call("extract_entry", { archivePath, entry, destDir }),
@@ -266,21 +283,26 @@ export const api = {
   fsWriteText: (path, text, backupDir = null) => call("fs_write_text", { path, text, backupDir }),
   fsReadB64: (path, max = null) => call("fs_read_b64", { path, max }),
   fsWriteB64: (path, b64) => call("fs_write_b64", { path, b64 }),
-  /** Bytes tal cual (ArrayBuffer), sin base64: para archivos grandes. */
-  fsReadBytes: (path, max = null) => call("fs_read_bytes", { path, max }),
-  /** Guarda bytes (ArrayBuffer/Uint8Array) sin pasarlos a texto. */
-  fsWriteBytes: async (path, data) => {
-    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-    if (!isTauri) {
-      window.__fvSaved = [...(window.__fvSaved || []), path];
-      return path;
+  /** Dirección para que el navegador lea el archivo directo (sin pasar por JavaScript). Null en la demo. */
+  fileUrl: (path) => (isTauri ? convertFileSrc(path) : null),
+  /** Un pedazo del archivo en base64: [pedazo, tamaño total]. */
+  fsReadB64Range: (path, offset, len) => call("fs_read_b64_range", { path, offset, len }),
+  /** Guarda un Blob grande por pedazos de 3 MB (en Android los bytes crudos se vuelven texto enorme). */
+  fsWriteBlob: async (path, blob, onProgress = null) => {
+    const STEP = 3 * 1048576;
+    const n = Math.max(1, Math.ceil(blob.size / STEP));
+    for (let i = 0; i < n; i++) {
+      const part = blob.slice(i * STEP, (i + 1) * STEP);
+      const b64 = await new Promise((ok, bad) => {
+        const r = new FileReader();
+        r.onload = () => ok(String(r.result).split(",")[1] || "");
+        r.onerror = () => bad(r.error);
+        r.readAsDataURL(part);
+      });
+      await call("fs_write_b64_part", { path, b64, first: i === 0, last: i === n - 1 });
+      onProgress?.((i + 1) / n);
     }
-    try {
-      return await invoke("fs_write_bytes", bytes, { headers: { "x-path": encodeURIComponent(path) } });
-    } catch (e) {
-      log("error", `fs_write_bytes: ${errorText(e)}`);
-      throw e;
-    }
+    return path;
   },
   fsMkdir: (path) => call("fs_mkdir", { path }),
   fsRename: (path, newName) => call("fs_rename", { path, newName }),

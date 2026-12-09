@@ -68,34 +68,82 @@
   // ---------- Pasar archivos a la página ----------
   const MIME = { png: "image/png", xml: "text/xml", json: "application/json", ogg: "audio/ogg", zip: "application/zip", astc: "application/octet-stream" };
 
-  // Imágenes más grandes que esto ya no caben bien en la memoria del navegador del celular.
-  const BIG_PX = 4096 * 4096;
+  // Pasos del trabajo, para que se vea qué está haciendo (y no parezca trabado).
+  let work = $state(null); // { text, pct } mientras pasa archivos o guarda
+  let failed = $state(null); // { tool, why, tips } si la página no cargó bien
+  let retried = false;
 
-  /** Medidas de un PNG leyendo su encabezado (sin dibujarlo). */
-  function pngSize(buf) {
-    try {
-      const v = new DataView(buf);
-      if (buf.byteLength < 24 || v.getUint32(0) !== 0x89504e47) return null;
-      return { w: v.getUint32(16), h: v.getUint32(20) };
-    } catch {
-      return null;
+  const BIG_PX = 4096 * 4096; // de aquí para arriba ya es pesada para el celular
+  const HUGE_PX = 8192 * 8192; // de aquí para arriba el navegador del celular casi seguro no la dibuja
+
+  /** Revisa el archivo leyendo solo su principio y su final (sin dibujarlo). */
+  async function inspect(blob, f) {
+    const head = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
+    const info = { ok: true, why: "", warn: "" };
+    if (f.ext === "png") {
+      const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      if (!sig.every((b, i) => head[i] === b)) return { ok: false, why: `${f.name} no es un PNG de verdad (puede venir dañado o ser otro formato con .png)` };
+      const v = new DataView(head.buffer);
+      info.w = v.getUint32(16);
+      info.h = v.getUint32(20);
+      const tail = new Uint8Array(await blob.slice(Math.max(0, blob.size - 12)).arrayBuffer());
+      if (String.fromCharCode(...tail.slice(4, 8)) !== "IEND") return { ok: false, why: `${f.name} está incompleto (se cortó al copiarlo o descargarlo)` };
+      const px = info.w * info.h;
+      if (px > HUGE_PX) info.warn = `${f.name} mide ${info.w} × ${info.h}: es enorme para el celular y puede salir vacía. Si falla, pártela o bájale tamaño.`;
+      else if (px > BIG_PX) info.warn = `${f.name} mide ${info.w} × ${info.h} (${formatBytes(blob.size)}): es pesada, dale unos segundos.`;
+    } else if (f.ext === "xml") {
+      const t = new TextDecoder().decode(head).replace(/^\uFEFF/, "").trimStart();
+      if (!t.startsWith("<")) return { ok: false, why: `${f.name} no parece un XML (no empieza con <)` };
+    } else if (f.ext === "json") {
+      const t = new TextDecoder().decode(head).replace(/^\uFEFF/, "").trimStart();
+      if (!t.startsWith("{") && !t.startsWith("[")) return { ok: false, why: `${f.name} no parece un JSON` };
     }
+    return info;
   }
 
+  /** Lee el archivo y lo deja como File de la página. Primero directo (el navegador lo lee sin
+   *  pasar por JavaScript); si falla, por pedazos de 4 MB. Siempre revisa que llegó completo. */
   async function fileFor(w, f) {
-    // Los bytes llegan tal cual (sin base64): con un PNG de 10 MB son ~10 MB en memoria y no ~50.
-    let buf = await api.fsReadBytes(f.path, 200_000_000);
-    if (!(buf instanceof ArrayBuffer)) buf = new Uint8Array(buf).buffer;
-    if (f.ext === "png") {
-      const s = pngSize(buf);
-      if (s && s.w * s.h > BIG_PX)
-        toast(
-          `${f.name} mide ${s.w} × ${s.h}: es muy grande para el navegador del celular. Si se queda cargando o sale de 1 color, bájale tamaño o pártela.`,
-          "error"
-        );
+    let blob = null;
+    let total = f.size || 0;
+    const url = api.fileUrl(f.path);
+    if (url) {
+      try {
+        const r = await w.fetch(url);
+        if (r.ok) blob = await r.blob();
+        if (blob && total && blob.size !== total) {
+          log("warn", `Spritesheet: ${f.name} llegó con ${blob.size} de ${total} bytes por la vía directa`);
+          blob = null;
+        }
+      } catch (e) {
+        log("warn", `Spritesheet: vía directa no disponible (${errorText(e)}), uso pedazos`);
+        blob = null;
+      }
     }
+    if (!blob) {
+      const STEP = 4 * 1048576;
+      const parts = [];
+      let off = 0;
+      do {
+        const [b64, size] = await api.fsReadB64Range(f.path, off, STEP);
+        total = size;
+        if (!b64) break;
+        const bin = atob(b64);
+        const u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        parts.push(u);
+        off += u.length;
+        work = { text: `Pasando ${f.name}…`, pct: total ? off / total : null };
+      } while (off < total);
+      blob = new w.Blob(parts);
+      if (blob.size !== total) throw new Error(`${f.name} no se leyó completo (${formatBytes(blob.size)} de ${formatBytes(total)})`);
+    }
+    const info = await inspect(blob, f);
+    if (!info.ok) throw new Error(info.why);
+    if (info.warn) toast(info.warn, "info");
+    log("info", `Spritesheet: ${f.name} listo (${formatBytes(blob.size)}${info.w ? `, ${info.w}×${info.h}` : ""})`);
     // El File se crea con las clases de la página (si no, algunas revisiones fallan).
-    return new w.File([buf], f.name, { type: MIME[f.ext] || "application/octet-stream" });
+    return Object.assign(new w.File([blob], f.name, { type: MIME[f.ext] || "application/octet-stream" }), { __fvInfo: info });
   }
 
   /** Qué herramienta es la página que se acaba de abrir en el marco. */
@@ -107,6 +155,45 @@
     } catch {
       return null;
     }
+  }
+
+  // Cómo saber que cada herramienta ya tiene la imagen cargada (variables de la propia página).
+  const READY = {
+    compresor: "typeof compAnalysis!=='undefined'&&compAnalysis?(typeof compRecommended!=='undefined'&&compRecommended&&compRecommended.colors||2):0",
+    optimizador: "typeof imgOriginal!=='undefined'&&imgOriginal&&imgOriginal.naturalWidth>0&&typeof spritesDetectados!=='undefined'&&spritesDetectados.length>0?2:0",
+    escaner: "typeof imgOriginal!=='undefined'&&imgOriginal&&imgOriginal.naturalWidth>0?2:0",
+  };
+  // ¿La imagen quedó dibujada o salió vacía? (el celular sin memoria la deja transparente)
+  const BLANK = "(function(){try{var i=typeof imgOriginal!=='undefined'?imgOriginal:null;if(!i||!i.naturalWidth)return 0;var c=document.createElement('canvas');c.width=48;c.height=48;var x=c.getContext('2d');x.drawImage(i,0,0,48,48);var d=x.getImageData(0,0,48,48).data;for(var k=3;k<d.length;k+=4)if(d[k]>0)return 0;return 1}catch(e){return 0}})()";
+
+  /** Espera a que la página termine de cargar lo que se le pasó y revisa que quedó bien. */
+  async function verify(w, t, big) {
+    const test = READY[t.id];
+    if (!test) return { ok: true };
+    const limit = Date.now() + (big ? 45000 : 20000);
+    let alerts = 0;
+    while (Date.now() < limit) {
+      await new Promise((r) => setTimeout(r, 400));
+      if (w.closed || frame?.contentWindow !== w) return { ok: true }; // ya cambió de página
+      if (w.__fvAlerts > alerts) return { ok: false, why: w.__fvLastAlert || "La página no pudo abrir el archivo" };
+      let v = 0;
+      try {
+        v = w.eval(test);
+      } catch {
+        v = 0;
+      }
+      if (v === 1 && big) return { ok: false, why: "La imagen salió vacía (de 1 color): el celular no tuvo memoria para dibujarla completa" };
+      if (v > 0) {
+        try {
+          if (w.eval(BLANK) === 1) return { ok: false, why: "La imagen salió transparente: el celular no tuvo memoria para dibujarla completa" };
+        } catch {
+          /* nada */
+        }
+        return { ok: true };
+      }
+      alerts = w.__fvAlerts || 0;
+    }
+    return { ok: false, why: "La página se tardó demasiado y no terminó de cargar la imagen" };
   }
 
   // Cada página que se abre (aunque sea desde los botones de la propia página) recibe los archivos.
@@ -123,8 +210,10 @@
     }
     if (/[?&]loadSession=/.test(first)) return;
     if (!Object.keys(t.map).length) return;
+    failed = null;
     const used = new Set();
     let n = 0;
+    let big = false;
     for (const [id, want] of Object.entries(t.map)) {
       const input = d.getElementById(id);
       if (!input) continue;
@@ -139,37 +228,95 @@
       try {
         const dt = new w.DataTransfer();
         for (const f of list) {
-          dt.items.add(await fileFor(w, f));
+          work = { text: `Revisando ${f.name}…`, pct: null };
+          const file = await fileFor(w, f);
+          if (file.__fvInfo?.w * file.__fvInfo?.h > BIG_PX || file.size > 6 * 1048576) big = true;
+          dt.items.add(file);
           used.add(f.path);
         }
+        if (frame?.contentWindow !== w) return; // cambió de página mientras leía
+        if (big) pauseHistory(w);
+        work = { text: `Cargando en ${t.label}…`, pct: null };
         input.files = dt.files;
         input.dispatchEvent(new w.Event("change", { bubbles: true }));
         n += list.length;
-        // La imagen se procesa antes que el XML.
-        await new Promise((r) => setTimeout(r, 700));
+        // La imagen se procesa antes que el XML (las grandes tardan más).
+        await new Promise((r) => setTimeout(r, big ? 1500 : 700));
       } catch (e) {
-        toast(`No pude pasar ${list[0].name}: ${errorText(e)}`, "error");
+        work = null;
+        failed = { tool: t, why: errorText(e) };
+        log("error", `Spritesheet: ${errorText(e)}`);
+        return;
       }
     }
-    if (n) toast(`${n} archivo(s) cargados en ${t.label}`);
-    else toast("Esta herramienta no usa esos archivos: elige otra arriba", "error");
+    if (!n) {
+      work = null;
+      toast("Esta herramienta no usa esos archivos: elige otra arriba", "error");
+      return;
+    }
+    work = { text: big ? "La página está procesando la imagen (es pesada, dale tiempo)…" : "Revisando que cargó bien…", pct: null };
+    const res = await verify(w, t, big);
+    work = null;
+    if (res.ok) {
+      retried = false;
+      toast(`${n} archivo(s) cargados bien en ${t.label}`);
+      return;
+    }
+    log("error", `Spritesheet (${t.label}): ${res.why}`);
+    // Un reintento solo, con la página limpia (así suelta la memoria del intento anterior).
+    if (!retried) {
+      retried = true;
+      toast("No cargó bien a la primera: lo intento otra vez con la página limpia…", "info");
+      reloadPage();
+      return;
+    }
+    failed = { tool: t, why: res.why };
+  }
+
+  /** Con imágenes pesadas, el historial de la página (que decodifica la imagen completa para su
+   *  miniatura y guarda una copia) se pausa en esta pestaña: así no se dobla la memoria al cargar. */
+  function pauseHistory(w) {
+    try {
+      w.eval("typeof HistoryDB!=='undefined'&&!HistoryDB.__fv&&(Object.defineProperty(HistoryDB,'db',{get:function(){return null},set:function(){},configurable:true}),HistoryDB.__fv=1)");
+      log("info", "Spritesheet: imagen pesada, historial de la página en pausa en esta pestaña");
+    } catch {
+      /* nada */
+    }
+  }
+
+  function reloadPage() {
+    loading = true;
+    try {
+      frame.contentWindow.location.reload();
+    } catch {
+      frame.src = src;
+    }
+  }
+
+  function retryFeed() {
+    failed = null;
+    retried = true;
+    reloadPage();
   }
 
   // ---------- Atrapar lo que la página descarga ----------
   async function capture(w, href, name, blob) {
     try {
       const b = blob || (await (await w.fetch(href)).blob());
-      const buf = await b.arrayBuffer();
       const clean = String(name || "resultado").replace(/[\\/:*?"<>|]/g, "_");
       const path = `${dirs().toEdit}/Resultados/${clean}`;
-      await api.fsWriteBytes(path, buf);
-      const r = { name: clean, path, size: buf.byteLength, zip: /\.zip$/i.test(clean), done: false };
+      work = { text: `Guardando ${clean}…`, pct: 0 };
+      await api.fsWriteBlob(path, b, (pct) => (work = { text: `Guardando ${clean}…`, pct }));
+      work = null;
+      const r = { name: clean, path, size: b.size, zip: /\.zip$/i.test(clean), done: false };
       results = [r, ...results.filter((x) => x.path !== path)];
       haptic("confirm");
       // Si vino de archivos del explorador, se ofrece ponerlo de una vez donde estaban.
       if (files.length) openImport(r);
       else toast(`Guardado: ${clean}`, "ok", { label: "Ver", run: () => (resultsOpen = true) });
     } catch (e) {
+      work = null;
+      log("error", `Spritesheet: no se guardó ${name}: ${errorText(e)}`);
       toast("No se pudo guardar el resultado: " + errorText(e), "error");
     }
   }
@@ -219,7 +366,14 @@
       true
     );
     // Los avisos de la página salen como avisos de FunkVault.
-    w.alert = (m) => toast(String(m ?? "").replace(/^[\s\S]{0,4}?(✅|❌|⚠️)\s*/u, "").slice(0, 260), /❌/.test(String(m)) ? "error" : "ok");
+    w.__fvAlerts = 0;
+    w.alert = (m) => {
+      w.__fvAlerts++;
+      w.__fvLastAlert = String(m ?? "").replace(/^[\s\S]{0,4}?(✅|❌|⚠️)\s*/u, "").slice(0, 260);
+      log(/❌/.test(String(m)) ? "error" : "info", `Spritesheet (página): ${w.__fvLastAlert}`);
+      return showAlert(m);
+    };
+    const showAlert = (m) => toast(String(m ?? "").replace(/^[\s\S]{0,4}?(✅|❌|⚠️)\s*/u, "").slice(0, 260), /❌/.test(String(m)) ? "error" : "ok");
     // Que no se registre el service worker dentro de la app.
     try {
       if (w.navigator.serviceWorker) w.navigator.serviceWorker.register = () => Promise.resolve();
@@ -323,8 +477,30 @@
       <iframe bind:this={frame} {src} title="Spritesheet Generator" onload={hook} allow="clipboard-read; clipboard-write"></iframe>
     {/key}
     {#if loading}<div class="loading"><Loader label="Abriendo la página…" /></div>{/if}
+    {#if work && !loading}
+      <div class="work" transition:fly={{ y: 16, duration: motion(220) }}>
+        <Loader size={6} />
+        <span>{work.text}</span>
+        {#if work.pct != null}<i class="bar"><b style="width:{Math.round(work.pct * 100)}%"></b></i>{/if}
+      </div>
+    {/if}
   </div>
 </div>
+
+<Sheet open={Boolean(failed)} onClose={() => (failed = null)} title="No se cargó bien">
+  {#if failed}
+    <p class="why"><Icon name="alert" size={16} /> {failed.why}</p>
+    <ul class="tips">
+      <li>Cierra otras apps pesadas y vuelve a intentar: la página necesita memoria para dibujar la imagen.</li>
+      <li>Si la imagen pasa de 4096 × 4096, pártela en dos spritesheets o bájale tamaño en <b>Redimensionar</b>.</li>
+      <li>Si dice que está dañada o incompleta, vuelve a sacarla del mod original.</li>
+    </ul>
+    <div class="fail-row">
+      <button class="ghost" onclick={() => (failed = null)}>Cerrar</button>
+      <button class="go" onclick={retryFeed}><Icon name="refresh" size={16} /> Reintentar</button>
+    </div>
+  {/if}
+</Sheet>
 
 <Sheet open={pickOpen} onClose={() => (pickOpen = false)} title="Herramientas de la página" subtitle={files.length ? `Para: ${files.map((f) => f.name).join(", ")}` : ""}>
   <div class="tools">
@@ -523,6 +699,94 @@
     display: grid;
     place-items: center;
     background: var(--panel);
+  }
+
+  /* Aviso de lo que está haciendo (encima de la página, abajo) */
+  .work {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--panel) 92%, transparent);
+    border: 1px solid var(--line);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    font-size: 0.86rem;
+    font-weight: 600;
+  }
+
+  .work span {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .work .bar {
+    flex-basis: 100%;
+    height: 5px;
+    border-radius: 9px;
+    background: var(--card-strong);
+    overflow: hidden;
+  }
+
+  .work .bar b {
+    display: block;
+    height: 100%;
+    border-radius: 9px;
+    background: linear-gradient(90deg, var(--accent), var(--accent-3));
+    transition: width 0.25s ease;
+  }
+
+  .why {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 12px;
+    border-radius: 14px;
+    color: #ffb3c0;
+    background: rgba(255, 107, 129, 0.1);
+    font-size: 0.9rem;
+    line-height: 1.45;
+  }
+
+  .tips {
+    margin: 12px 0;
+    padding-left: 18px;
+    color: var(--muted);
+    font-size: 0.84rem;
+    line-height: 1.5;
+  }
+
+  .fail-row {
+    display: flex;
+    gap: 8px;
+  }
+
+  .fail-row button {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 12px;
+    border-radius: 14px;
+    font-weight: 700;
+  }
+
+  .fail-row .ghost {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--line);
+  }
+
+  .fail-row .go {
+    color: #0b0912;
+    background: linear-gradient(120deg, var(--accent), var(--accent-3));
+    border: 0;
   }
 
   .tools {

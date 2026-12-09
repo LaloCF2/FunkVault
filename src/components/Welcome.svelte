@@ -32,6 +32,8 @@
     "Avisos cuando tus mods de GameBanana se actualizan",
     "Al terminar una descarga te pregunta en qué base instalarla",
     "Respaldo de tus ajustes y compartir el registro",
+    "Elige dónde va la carpeta de FunkVault",
+    "Editor con autocompletar, plantillas, asistente y vista previa",
   ];
 
   $effect(() => onBack(() => (step > 0 ? go(step - 1) : true)));

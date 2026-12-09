@@ -606,6 +606,58 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
     private fun uriFor(file: File): Uri =
         FileProvider.getUriForFile(activity, activity.packageName + ".fvprovider", file)
 
+    /** Crea (si no existen) las carpetas propias de la app en Android/data, obb y media y devuelve sus rutas. */
+    @Command
+    fun appDirs(invoke: Invoke) {
+        try {
+            val r = JSObject()
+            r.put("data", activity.getExternalFilesDir(null)?.absolutePath ?: "")
+            r.put("obb", activity.obbDir?.absolutePath ?: "")
+            @Suppress("DEPRECATION")
+            r.put("media", activity.externalMediaDirs.firstOrNull()?.absolutePath ?: "")
+            invoke.resolve(r)
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "No se pudieron preparar las carpetas")
+        }
+    }
+
+    /** Qué es un APK antes de instalarlo: nombre, paquete, versión, ícono y si ya está instalado. */
+    @Command
+    fun apkInfo(invoke: Invoke) {
+        Thread {
+            try {
+                val a = invoke.parseArgs(PathArgs::class.java)
+                val path = a.path ?: throw Exception("Falta el archivo")
+                if (!File(path).exists()) throw Exception("No encontré el APK")
+                val pm = activity.packageManager
+                @Suppress("DEPRECATION")
+                val info = pm.getPackageArchiveInfo(path, 0) ?: throw Exception("El APK está dañado o incompleto")
+                val ai = info.applicationInfo
+                val ret = JSObject()
+                ret.put("package", info.packageName)
+                ret.put("version", info.versionName ?: "")
+                if (ai != null) {
+                    ai.sourceDir = path
+                    ai.publicSourceDir = path
+                    ret.put("label", pm.getApplicationLabel(ai).toString())
+                    ret.put("icon", iconToDataUrl(pm, ai))
+                } else {
+                    ret.put("label", File(path).nameWithoutExtension)
+                }
+                val installed = try {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(info.packageName, 0).versionName ?: "?"
+                } catch (e: Exception) {
+                    null
+                }
+                if (installed != null) ret.put("installed", installed)
+                invoke.resolve(ret)
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "No se pudo leer el APK")
+            }
+        }.start()
+    }
+
     @Command
     fun installApk(invoke: Invoke) {
         try {

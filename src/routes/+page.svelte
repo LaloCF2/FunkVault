@@ -10,6 +10,7 @@
   import EngineLook from "../components/EngineLook.svelte";
   import DataAsk from "../components/DataAsk.svelte";
   import InstallAsk from "../components/InstallAsk.svelte";
+  import ApkAsk from "../components/ApkAsk.svelte";
   import EngineDetail from "../components/EngineDetail.svelte";
   import BottomNav from "../components/BottomNav.svelte";
   import Explore from "../components/Explore.svelte";
@@ -36,7 +37,7 @@
   import { parseGithub } from "../lib/github.js";
   import Icon from "../components/Icon.svelte";
   import { api, errorText, log, errorBus, load, save } from "../lib/api.js";
-  import { app, scan, setExtraPaths, loadApps, toast, applyLook, motion } from "../lib/store.svelte.js";
+  import { app, scan, setExtraPaths, loadApps, toast, applyLook, motion, pendingBases, hidePending } from "../lib/store.svelte.js";
   import { job, importLocal, markCopying } from "../lib/importer.svelte.js";
   import { dl, refreshJobs, refreshLibrary, downloadLink, setOpener, setTempOpener, installFromDevice, activeJobs, totalProgress, applySlots } from "../lib/downloads.svelte.js";
   import { creatorOn } from "../lib/creator.svelte.js";
@@ -57,6 +58,16 @@
   let requesting = $state(false);
   let permError = $state("");
   let showAdd = $state(false);
+  let pending = $derived(pendingBases());
+
+  async function openPending(a) {
+    try {
+      await api.launchApp(a.package);
+      toast(`Cuando ${a.label} termine de cargar, regresa a FunkVault`);
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  }
   let newPath = $state("");
   let errorsUnseen = $state(0);
   let lastAppsLoad = 0;
@@ -328,6 +339,8 @@
     checkPermission();
     startupChecks();
     applySlots();
+    // Si la carpeta de FunkVault vive en Android/data|obb|media, Android solo deja crearla a la app.
+    if (["data", "obb", "media"].includes(app.settings.storageLoc)) api.native("appDirs").catch(() => {});
     // Descargas que iban a medias cuando se cerró la app (quedan en pausa).
     refreshJobs();
 
@@ -482,6 +495,20 @@
         {/each}
       </section>
 
+      {#if pending.length}
+        <section class="pending rise" style="--d:160ms">
+          <h2 class="section-title">Instaladas, falta abrirlas</h2>
+          {#each pending as a (a.package)}
+            <div class="pend" transition:slide={{ duration: motion(240) }}>
+              {#if a.icon}<img src={a.icon} alt="" />{:else}<span class="pl">{a.label.slice(0, 1)}</span>{/if}
+              <span class="pt"><b>{a.label}</b><small>Ábrela una vez para que cree su carpeta de mods; al regresar aparece aquí sola.</small></span>
+              <button class="pgo" onclick={() => openPending(a)}><Icon name="play" size={15} /> Abrir</button>
+              <button class="px" onclick={() => hidePending(a.package)} aria-label="No es una base"><Icon name="close" size={15} /></button>
+            </div>
+          {/each}
+        </section>
+      {/if}
+
       <section class="add rise" style="--d:200ms">
         <button class="add-toggle" onclick={() => (showAdd = !showAdd)}>
           <span class="plus" class:open={showAdd}><Icon name="plus" size={16} stroke={2.6} /></span>
@@ -629,12 +656,84 @@
 
 <DataAsk />
 {#if !job.active}<InstallAsk />{/if}
+<ApkAsk />
 
 <EngineLook engine={lookEngine} open={Boolean(lookEngine)} onClose={() => (lookEngine = null)} />
 
 <Snackbar lifted={job.active && layer?.layer !== "import"} />
 
 <style>
+  .pending {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .pend {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 10px 10px 12px;
+    border-radius: 18px;
+    background: var(--card);
+    border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .pend img,
+  .pl {
+    width: 42px;
+    height: 42px;
+    flex: none;
+    border-radius: 12px;
+    object-fit: cover;
+  }
+
+  .pl {
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    color: #0b0912;
+    background: var(--accent);
+  }
+
+  .pt {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .pt b {
+    display: block;
+    font-size: 0.95rem;
+  }
+
+  .pt small {
+    display: block;
+    color: var(--muted);
+    font-size: 0.78rem;
+    line-height: 1.35;
+  }
+
+  .pgo {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 9px 13px;
+    border-radius: 12px;
+    font-weight: 800;
+    color: #0b0912;
+    background: linear-gradient(120deg, var(--accent), var(--accent-3));
+  }
+
+  .px {
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    border-radius: 10px;
+    color: var(--muted);
+    background: transparent;
+  }
+
   .center {
     min-height: 100vh;
     display: grid;

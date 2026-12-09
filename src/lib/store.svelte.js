@@ -11,6 +11,8 @@ export const SETTINGS_DEFAULTS = {
   checkAfterInstall: true,
   // Al terminar una descarga de mod, preguntar en qué base instalarlo
   askInstall: true,
+  // Dónde vive la carpeta de FunkVault (ver STORAGE_LOCS)
+  storageLoc: "visible",
   blockIncompatible: false,
   // Explorar
   showPorts: true,
@@ -116,8 +118,22 @@ export function motion(ms) {
 }
 
 /** Carpetas de FunkVault en el almacenamiento. */
+// Dónde vive la carpeta de FunkVault (Ajustes → Carpeta de FunkVault).
+export const STORAGE_LOCS = [
+  { id: "visible", label: "Normal (se ve)", rel: "FunkVault", hint: "La de siempre: la ves en cualquier gestor de archivos." },
+  { id: "hidden", label: "Oculta", rel: ".FunkVault", hint: "Igual, pero con punto: la galería y los gestores no la muestran." },
+  { id: "data", label: "Android/data", rel: "Android/data/com.lalocf.funkvault/files/FunkVault", hint: "Privada de la app. OJO: se borra si desinstalas FunkVault.", app: true },
+  { id: "obb", label: "Android/obb", rel: "Android/obb/com.lalocf.funkvault/FunkVault", hint: "Junto a los datos de juegos. OJO: se borra si desinstalas FunkVault.", app: true },
+  { id: "media", label: "Android/media", rel: "Android/media/com.lalocf.funkvault/FunkVault", hint: "Carpeta de medios de la app. OJO: se borra si desinstalas FunkVault.", app: true },
+];
+
+export function storageBase(id = app.settings.storageLoc) {
+  const loc = STORAGE_LOCS.find((l) => l.id === id) || STORAGE_LOCS[0];
+  return `${app.root}/${loc.rel}`;
+}
+
 export function dirs() {
-  const base = `${app.root}/FunkVault`;
+  const base = storageBase();
   return {
     base,
     downloads: `${base}/Descargas`,
@@ -219,7 +235,7 @@ export async function scan(silent = true) {
         });
       }
     }
-    saf.registerEngines(list, app.root);
+    saf.registerEngines(list, dirs().base);
     for (const e of list) if (e.locked) saf.setOffChoice(e.path, app.meta[e.path]?.offDir || "");
     // Motores con candado (FNF oficial en Android/data): ¿ya dieron acceso? Entonces contamos sus mods.
     await Promise.all(
@@ -319,6 +335,22 @@ export function autoLink() {
     }
   }
   if (changed) save("engineMeta", app.meta);
+}
+
+// ---------- Bases instaladas que todavía no tienen carpeta ----------
+// Un juego crea su carpeta (.PsychEngine, Android/data/…) la primera vez que se abre; mientras,
+// FunkVault no puede verlo. Estas son las apps de FNF instaladas que no están ligadas a ninguna base.
+const FNF_APP = /funkin|\bfnf|psych|p-?slice|codename|novaflare|nova ?flare|jsengine|js engine|friday ?night/i;
+
+export function pendingBases() {
+  if (!app.appsLoaded) return [];
+  const linked = new Set(app.engines.map((e) => engineInfo(e).app?.package || e.pkg).filter(Boolean));
+  const hidden = new Set(app.settings.hiddenPending || []);
+  return app.apps.filter((a) => a.package !== "com.lalocf.funkvault" && !linked.has(a.package) && !hidden.has(a.package) && FNF_APP.test(`${a.label} ${a.package}`));
+}
+
+export function hidePending(pkg) {
+  setSetting("hiddenPending", [...new Set([...(app.settings.hiddenPending || []), pkg])]);
 }
 
 export function suggestedApps(engine) {

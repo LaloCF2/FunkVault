@@ -24,7 +24,7 @@
     error = "";
     const found = findItem(want);
     if (found) {
-      item = found;
+      if (want === id) item = found;
       return;
     }
     try {
@@ -42,7 +42,14 @@
   // lo que congelaba la ficha y no dejaba salir.)
   $effect(() => {
     const want = id;
-    if (want) untrack(() => load(want));
+    if (!want) return;
+    // Al cambiar de ficha se limpia (si no, se quedaban las capturas de la anterior).
+    untrack(() => {
+      if (item && item.id !== want) item = null;
+      expanded = false;
+      busy = {};
+      load(want);
+    });
   });
 
   let style = $derived(item ? engineStyle[item.engineKind] || engineStyle.other : engineStyle.other);
@@ -103,11 +110,13 @@
     <div class="skel line"></div>
     <div class="skel line short"></div>
   {:else}
-    <div class="gallery rise" class:logo={item.kind === "apk"}>
-      {#each item.images as img, i}
-        <img src={thumb(img, 1000)} data-orig={img} alt="" loading={i ? "lazy" : "eager"} decoding="async" onerror={fallback} />
-      {/each}
-    </div>
+    {#key item.id}
+      <div class="gallery rise" class:logo={item.kind === "apk"}>
+        {#each item.images as img, i}
+          <img src={thumb(img, 1000)} data-orig={img} alt="" loading={i ? "lazy" : "eager"} decoding="async" onerror={fallback} />
+        {/each}
+      </div>
+    {/key}
 
     <h2 class="rise" style="--d:40ms">{item.title}</h2>
     <div class="badges rise" style="--d:70ms">

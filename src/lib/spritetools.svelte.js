@@ -39,7 +39,7 @@ export function inBasket(path) {
 export function addToBasket(entries) {
   const add = entries
     .filter((e) => !e.dir && !inBasket(e.path))
-    .map((e) => ({ path: e.path, name: e.name, ext: (e.ext || e.name.split(".").pop() || "").toLowerCase(), folder: parent(e.path) }));
+    .map((e) => ({ path: e.path, name: e.name, size: e.size || 0, ext: (e.ext || e.name.split(".").pop() || "").toLowerCase(), folder: parent(e.path) }));
   basket.files = [...basket.files, ...add];
   return add.length;
 }

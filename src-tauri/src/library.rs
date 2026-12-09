@@ -45,9 +45,14 @@ pub(crate) fn dir_size(p: &Path) -> u64 {
         .sum()
 }
 
+/// ¿Está dentro de la carpeta de FunkVault? (la normal, la oculta .FunkVault o la de Android/data|obb|media)
+pub(crate) fn in_funkvault(path: &str) -> bool {
+    path.contains("/FunkVault/") || path.contains("/.FunkVault/")
+}
+
 /// Solo se permite tocar archivos dentro de una carpeta FunkVault.
 pub(crate) fn check_inside(path: &str) -> Result<(), String> {
-    if path.contains("/FunkVault/") && !path.contains("..") {
+    if in_funkvault(path) && !path.contains("..") {
         Ok(())
     } else {
         Err("Ruta no permitida".into())
@@ -182,4 +187,68 @@ pub async fn export_mod(mod_path: String, out_dir: String) -> Result<String, Str
         Err(e) => logs::error(&format!("Exportar falló: {e}")),
     }
     res
+}
+
+/// Muda toda la carpeta de FunkVault a otra ubicación (las 5 de Ajustes).
+/// Primero intenta mover de golpe; si Android no deja (otro volumen), copia y luego borra.
+#[tauri::command]
+pub async fn fv_move_dir<R: tauri::Runtime>(app: tauri::AppHandle<R>, from: String, to: String) -> Result<u64, String> {
+    use tauri::Emitter;
+    let ok = |p: &str| {
+        let t = p.trim_end_matches('/');
+        !p.contains("..") && (t.ends_with("/FunkVault") || t.ends_with("/.FunkVault"))
+    };
+    if !ok(&from) || !ok(&to) || from == to {
+        return Err("Ruta no permitida".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || -> Result<u64, String> {
+        let src = PathBuf::from(&from);
+        let dst = PathBuf::from(&to);
+        if !src.is_dir() {
+            fs::create_dir_all(&dst).map_err(|e| format!("No se pudo crear {}: {e}", dst.display()))?;
+            return Ok(0);
+        }
+        if dst.exists() && fs::read_dir(&dst).map(|mut r| r.next().is_some()).unwrap_or(false) {
+            return Err(format!("Ya hay archivos en {}: vacíala o elige otra", dst.display()));
+        }
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("No se pudo crear {}: {e}", parent.display()))?;
+        }
+        let _ = fs::remove_dir(&dst);
+        if fs::rename(&src, &dst).is_ok() {
+            return Ok(0);
+        }
+        // Copiar todo y luego borrar lo viejo.
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut stack = vec![src.clone()];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).map_err(|e| e.to_string())?.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    files.push(p);
+                }
+            }
+        }
+        let total = files.len() as u64;
+        let mut last = 0u64;
+        for (i, f) in files.iter().enumerate() {
+            let rel = f.strip_prefix(&src).map_err(|e| e.to_string())?;
+            let out = dst.join(rel);
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::copy(f, &out).map_err(|e| format!("No se pudo copiar {}: {e}", rel.display()))?;
+            let now = util::now_ms();
+            if now - last > 200 {
+                last = now;
+                let _ = app.emit("fv-move", (i as u64 + 1, total));
+            }
+        }
+        fs::remove_dir_all(&src).map_err(|e| format!("Se copió todo, pero no se pudo borrar la carpeta vieja: {e}"))?;
+        Ok(total)
+    })
+    .await
+    .map_err(|e| format!("Error interno: {e}"))?
 }

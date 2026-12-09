@@ -11,7 +11,8 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@tauri-apps/api": "2.11.1"
+    "@tauri-apps/api": "2.11.1",
+    "fengari-web": "^0.1.4"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "3.0.10",

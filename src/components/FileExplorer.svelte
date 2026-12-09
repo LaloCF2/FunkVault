@@ -1,4 +1,5 @@
 <script>
+  import { TEMPLATES } from "../lib/templates.js";
   // Explorador de archivos del Modo creador: solo las carpetas de las bases (y FunkVault).
   // Editar código, ver imágenes/audios, mover, copiar, renombrar, mayúsculas, papelera y buscar.
   import { untrack } from "svelte";
@@ -462,26 +463,58 @@
   }
 
   let newFile = $state(false);
+  let mkTpl = $state(null); // plantilla elegida para el archivo nuevo
   async function doNewFile() {
     const n = mkName.trim();
     if (!n) return;
+    const file = n.includes(".") ? n : n + (mkTpl ? "." + mkTpl.name.split(".").pop() : ".lua");
     try {
-      await api.fsWriteText(`${cwd}/${n.includes(".") ? n : n + ".lua"}`, "");
+      const path = `${cwd}/${file}`;
+      await api.fsWriteText(path, mkTpl ? mkTpl.code : "");
       mkOpen = false;
       mkName = "";
       newFile = false;
-      load();
-      toast("Archivo creado");
+      const tpl = mkTpl;
+      mkTpl = null;
+      await load();
+      toast(tpl ? `Creado desde «${tpl.title}»` : "Archivo creado");
+      // Se abre directo en el editor
+      if (tpl) open({ path, name: file, dir: false, ext: file.split(".").pop().toLowerCase(), size: tpl.code.length });
     } catch (e) {
       toast(errorText(e), "error");
     }
   }
 
+  // ---------- Vista: lista o cuadrícula (con miniaturas) ----------
+  let view = $state(loadKey("fxView", "list"));
+  function setView(v) {
+    view = v;
+    saveKey("fxView", v);
+    haptic();
+  }
+  // Miniatura solo de imágenes chicas: una de 4096×4096 ocupa 64 MB al dibujarse, y una carpeta
+  // con muchas así llenaría la memoria. Las grandes muestran sus medidas.
+  const THUMB_MAX = 1024 * 1024;
+  const thumbOf = (e) => {
+    if (e.dir || !/^(png|jpe?g|webp|gif)$/i.test(e.ext || "")) return null;
+    if (e.dims ? e.dims[0] * e.dims[1] > THUMB_MAX : e.size > 400_000) return null;
+    return api.fileUrl(e.path);
+  };
+  const extTag = (e) => (e.dir ? "" : (e.ext || e.name.split(".").pop() || "").toUpperCase().slice(0, 4));
+  let summary = $derived.by(() => {
+    const list = shownList();
+    const files = list.filter((e) => !e.dir);
+    const size = files.reduce((a, e) => a + (e.size || 0), 0);
+    const dirsN = list.length - files.length;
+    return `${dirsN ? dirsN + " carpeta(s) · " : ""}${files.length} archivo(s)${size ? " · " + formatBytes(size) : ""}`;
+  });
+
   let spriteable = $derived(pickedEntries.some((e) => SPRITE_EXTS.includes(e.ext)));
 
   function fileSub(e) {
     if (e.dir) return `${e.count ?? 0} elemento(s)`;
-    return `${formatBytes(e.size)} · ${timeAgo(e.modified)}`;
+    const big = e.dims && e.dims[0] * e.dims[1] > 4096 * 4096;
+    return `${e.dims ? `${e.dims[0]}×${e.dims[1]}${big ? " (pesada)" : ""} · ` : ""}${formatBytes(e.size)} · ${timeAgo(e.modified)}`;
   }
 </script>
 
@@ -567,7 +600,16 @@
       {:else if !shownList().length}
         <Empty compact icon="folderOpen" title="Carpeta vacía" text={clip ? "Toca «Pegar aquí» para traer lo que elegiste." : "No hay nada aquí todavía."} />
       {/if}
-      <div class="list">
+      {#if shownList().length}
+        <div class="fx-bar">
+          <span class="fx-sum">{summary}</span>
+          <div class="fx-view">
+            <button class:on={view === "list"} onclick={() => setView("list")} aria-label="Lista"><Icon name="list" size={16} /></button>
+            <button class:on={view === "grid"} onclick={() => setView("grid")} aria-label="Cuadrícula"><Icon name="grid" size={16} /></button>
+          </div>
+        </div>
+      {/if}
+      <div class="list" class:grid={view === "grid"}>
         {#each shownList() as e, i (e.path)}
           {@const k = kindOf(e)}
           {@const on = picked.includes(e.path)}
@@ -576,11 +618,15 @@
               {#if selecting}
                 <span class="check" class:on>{#if on}<Icon name="check" size={14} stroke={3} />{/if}</span>
               {/if}
-              <span class="ico"><Icon name={kindIcon[k]} size={20} />{#if !e.dir && inBasket(e.path)}<i class="in-basket"><Icon name="wand" size={10} /></i>{/if}</span>
+              <span class="ico" class:thumb={thumbOf(e)}>
+                {#if thumbOf(e)}<img src={thumbOf(e)} alt="" loading="lazy" decoding="async" onerror={(ev) => ev.currentTarget.remove()} />{/if}
+                <Icon name={kindIcon[k]} size={view === "grid" ? 26 : 20} />{#if !e.dir && inBasket(e.path)}<i class="in-basket"><Icon name="wand" size={10} /></i>{/if}
+              </span>
               <span class="nm">
                 <b>{e.name}</b>
                 <small>{results ? e.path.slice((cwd || "").length + 1) : fileSub(e)}</small>
               </span>
+              {#if extTag(e)}<em class="ext">{extTag(e)}</em>{/if}
               {#if k === "dir"}<Icon name="chevron" size={16} />{/if}
             </button>
           </div>
@@ -687,8 +733,17 @@
   <input class="field" bind:value={mkName} placeholder={newFile ? "Ej. script.lua, data.json" : "Nombre"} onkeydown={(e) => e.key === "Enter" && (newFile ? doNewFile() : doMkdir())} />
   {#if newFile}
     <div class="mk-q">
-      {#each ["script.lua", "script.hx", "data.json", "notas.txt"] as q}<button onclick={() => (mkName = q)}>{q}</button>{/each}
+      {#each ["script.lua", "script.hx", "data.json", "notas.txt"] as q}<button onclick={() => { mkName = q; mkTpl = null; }}>{q}</button>{/each}
     </div>
+    <p class="mk-label"><Icon name="sparkle" size={13} /> O empieza desde una plantilla que ya funciona</p>
+    <div class="mk-tpls">
+      {#each TEMPLATES as t (t.id)}
+        <button class:on={mkTpl?.id === t.id} onclick={() => { mkTpl = mkTpl?.id === t.id ? null : t; if (mkTpl) mkName = t.name; }}>
+          <em>{t.name.split(".").pop().toUpperCase()}</em><b>{t.title}</b>
+        </button>
+      {/each}
+    </div>
+    {#if mkTpl}<p class="mk-desc">{mkTpl.desc}</p>{/if}
   {/if}
   <button class="btn btn-main full" onclick={() => (newFile ? doNewFile() : doMkdir())} disabled={!mkName.trim()}>Crear</button>
 </Sheet>
@@ -783,6 +838,169 @@
   .round.on {
     color: var(--accent-3);
     border-color: var(--accent-3);
+  }
+
+  .fx-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 2px 2px 8px;
+  }
+
+  .fx-sum {
+    color: var(--muted);
+    font-size: 0.76rem;
+  }
+
+  .fx-view {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 11px;
+    background: var(--card);
+  }
+
+  .fx-view button {
+    width: 32px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    color: var(--muted);
+    background: transparent;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+
+  .fx-view button.on {
+    color: #0b0912;
+    background: var(--accent);
+  }
+
+  .ico.thumb {
+    position: relative;
+    overflow: hidden;
+    background: repeating-conic-gradient(#ffffff10 0 25%, #00000000 0 50%) 0 0 / 12px 12px;
+  }
+
+  .ico.thumb img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    z-index: 1;
+  }
+
+  .ext {
+    flex: none;
+    padding: 3px 7px;
+    border-radius: 7px;
+    font-style: normal;
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: var(--kc);
+    background: color-mix(in srgb, var(--kc) 14%, transparent);
+  }
+
+  /* Cuadrícula: tarjetas con miniatura grande */
+  .list.grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px;
+  }
+
+  .list.grid .row-main {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px;
+    text-align: left;
+  }
+
+  .list.grid .ico {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+    border-radius: 12px;
+  }
+
+  .list.grid .nm b {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .list.grid .ext {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    z-index: 2;
+    backdrop-filter: blur(6px);
+  }
+
+  .list.grid .row {
+    position: relative;
+  }
+
+  .list.grid .row-main > :global(svg:last-child) {
+    display: none;
+  }
+
+  .mk-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 14px 0 8px;
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  .mk-tpls {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 6px;
+    max-height: 240px;
+    overflow: auto;
+    margin-bottom: 8px;
+  }
+
+  .mk-tpls button {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 9px 10px;
+    border-radius: 12px;
+    text-align: left;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid transparent;
+    transition: border-color 0.2s ease, background 0.2s ease;
+  }
+
+  .mk-tpls button.on {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  }
+
+  .mk-tpls em {
+    font-style: normal;
+    font-size: 0.6rem;
+    font-weight: 800;
+    color: var(--accent-3);
+  }
+
+  .mk-tpls b {
+    font-size: 0.8rem;
+  }
+
+  .mk-desc {
+    margin: 0 0 10px;
+    color: var(--muted);
+    font-size: 0.8rem;
+    line-height: 1.4;
   }
 
   .crumbs {

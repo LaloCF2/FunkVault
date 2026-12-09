@@ -5,7 +5,11 @@
   import { fly, slide } from "svelte/transition";
   import { onBack } from "../lib/back.js";
   import { api, errorText } from "../lib/api.js";
-  import { dirs, toast, motion } from "../lib/store.svelte.js";
+  import { dirs, toast, motion, app, engineInfo } from "../lib/store.svelte.js";
+  import { suggest, checkScript, applyFixes, scriptLang } from "../lib/codeintel.js";
+  import { templatesFor } from "../lib/templates.js";
+  import { buildScript, EXAMPLES } from "../lib/assistant.js";
+  import LuaPreview from "./LuaPreview.svelte";
   import { haptic } from "../lib/haptics.js";
   import Icon from "./Icon.svelte";
   import Loader from "./Loader.svelte";
@@ -277,6 +281,144 @@
     syncScroll();
   }
 
+  // ---------- Autocompletar ----------
+  let sug = $state({ word: "", items: [] });
+  let slang = $derived(scriptLang(path));
+  let sugOn = $state(loadKey("edSuggest", true));
+
+  function refreshSuggest() {
+    if (!ta || !sugOn || !slang) return (sug = { word: "", items: [] });
+    const pos = ta.selectionStart;
+    if (pos !== ta.selectionEnd) return (sug = { word: "", items: [] });
+    const lineStart = text.lastIndexOf("\n", pos - 1) + 1;
+    sug = suggest(slang, path, text.slice(lineStart, pos), text);
+  }
+
+  async function pickSuggestion(it) {
+    if (!ta) return;
+    haptic();
+    const pos = ta.selectionStart;
+    const lineStart = text.lastIndexOf("\n", pos - 1) + 1;
+    const indent = text.slice(lineStart, pos).match(/^\s*/)[0];
+    const start = pos - sug.word.length;
+    let ins = it.insert.replace(/\n/g, "\n" + indent);
+    // En JSON: "clave": y nos saltamos la comilla de cierre si ya estaba
+    if (sug.quoted) ins = it.insert + (text[pos] === '"' ? "" : '"') + ": ";
+    const end = sug.quoted && text[pos] === '"' ? pos + 1 : pos;
+    text = text.slice(0, start) + ins + text.slice(end);
+    sug = { word: "", items: [] };
+    await tick();
+    ta.focus();
+    // Cursor dentro del primer '…' o al final
+    const q = ins.indexOf("'");
+    const q2 = q >= 0 ? ins.indexOf("'", q + 1) : -1;
+    if (!sug.quoted && q >= 0 && q2 > q) ta.setSelectionRange(start + q + 1, start + q2);
+    else ta.selectionStart = ta.selectionEnd = start + ins.length;
+    updateCursor();
+  }
+
+  function toggleSuggest() {
+    sugOn = !sugOn;
+    saveKey("edSuggest", sugOn);
+    refreshSuggest();
+  }
+
+  // ---------- Plantillas ----------
+  let tplOpen = $state(false);
+  let tpls = $derived(templatesFor(ext));
+
+  async function useTemplate(t, mode) {
+    tplOpen = false;
+    haptic("confirm");
+    if (mode === "replace" || !text.trim()) text = t.code;
+    else text = text.replace(/\s*$/, "") + "\n\n" + t.code;
+    await tick();
+    syncScroll();
+    toast(`Plantilla «${t.title}» lista: revisa los nombres marcados en los comentarios`);
+  }
+
+  // ---------- Asistente ----------
+  let aiOpen = $state(false);
+  let aiAsk = $state("");
+  let aiOut = $state(null);
+  let aiImages = $state([]);
+
+  async function openAssistant() {
+    aiOpen = true;
+    aiOut = null;
+    if (aiImages.length) return;
+    // Imágenes del mod (para reconocer sus nombres en lo que escribes)
+    const m = path.match(/^(.*\/mods\/[^/]+)\//) || path.match(/^(.*?)\/(?:stages|scripts|data|custom_events|custom_notetypes)\//);
+    if (!m) return;
+    try {
+      const found = [];
+      const walk = async (dir, rel, depth) => {
+        const list = await api.fsList(dir);
+        for (const e of list) {
+          if (e.dir && depth < 3) await walk(e.path, rel + e.name + "/", depth + 1);
+          else if (/\.png$/i.test(e.name)) found.push(rel + e.name.replace(/\.png$/i, ""));
+          if (found.length > 400) return;
+        }
+      };
+      await walk(`${m[1]}/images`, "", 0);
+      aiImages = found;
+    } catch {
+      aiImages = [];
+    }
+  }
+
+  function runAssistant() {
+    if (!aiAsk.trim()) return;
+    haptic();
+    aiOut = buildScript(aiAsk, aiImages);
+  }
+
+  async function useAssistant(mode) {
+    if (!aiOut) return;
+    if (mode === "replace" || !text.trim()) text = aiOut.code;
+    else text = text.replace(/\s*$/, "") + "\n\n" + aiOut.code;
+    aiOpen = false;
+    haptic("confirm");
+    await tick();
+    syncScroll();
+  }
+
+  // ---------- Revisar compatibilidad ----------
+  let chkOpen = $state(false);
+  let chkEngine = $state(null);
+  let chkOut = $state([]);
+  let engines = $derived(
+    app.engines.map((e) => ({ path: e.path, name: engineInfo(e).fullName || e.name, kind: e.kind, baseVersion: engineInfo(e).baseVersion }))
+  );
+
+  function openCheck() {
+    if (!chkEngine) chkEngine = engines.find((e) => path.startsWith(e.path + "/")) || engines[0] || { name: "Psych 1.0", kind: "psych", baseVersion: "1.0.4" };
+    runCheck();
+    chkOpen = true;
+  }
+
+  function runCheck() {
+    chkOut = checkScript(slang || lang, text, chkEngine || {});
+  }
+
+  function fixAll() {
+    const n = chkOut.filter((i) => i.fix).length;
+    text = applyFixes(text, chkOut);
+    haptic("confirm");
+    toast(`${n} arreglo(s) aplicados (revisa y guarda)`);
+    runCheck();
+  }
+
+  async function goLine(n) {
+    if (!n) return;
+    chkOpen = false;
+    gotoLine = String(n);
+    doGoto();
+  }
+
+  // ---------- Vista previa ----------
+  let previewOn = $state(false);
+
   const lineNumbers = $derived(Array.from({ length: Math.min(lines, 60000) }, (_, i) => i + 1).join("\n"));
 </script>
 
@@ -325,14 +467,30 @@
         autocapitalize="off"
         autocomplete="off"
         onscroll={syncScroll}
-        onclick={updateCursor}
-        onkeyup={updateCursor}
-        oninput={syncScroll}
+        onclick={() => { updateCursor(); refreshSuggest(); }}
+        onkeyup={() => { updateCursor(); refreshSuggest(); }}
+        oninput={() => { syncScroll(); refreshSuggest(); }}
       ></textarea>
       </div>
     </div>
+    {#if sug.items.length}
+      <div class="sug no-ptr" transition:slide={{ duration: motion(140) }}>
+        {#each sug.items as it (it.name)}
+          <button class={it.kind} onpointerdown={(e) => { e.preventDefault(); pickSuggestion(it); }}>
+            <b>{it.name}</b><small>{it.desc}</small>
+          </button>
+        {/each}
+      </div>
+    {/if}
     <div class="keys no-ptr">
       {#each KEYS as k}<button onpointerdown={(e) => { e.preventDefault(); insert(k); }}>{k}</button>{/each}
+    </div>
+    <div class="tools smart">
+      <button onclick={() => (tplOpen = true)}><Icon name="file" size={16} /> Plantillas</button>
+      {#if slang === "lua" || !text.trim()}<button onclick={openAssistant}><Icon name="sparkle" size={16} /> Asistente</button>{/if}
+      {#if slang}<button onclick={openCheck}><Icon name="shield" size={16} /> Revisar</button>{/if}
+      {#if slang === "lua"}<button class="hot" onclick={() => (previewOn = true)}><Icon name="play" size={16} /> Vista previa</button>{/if}
+      {#if slang}<button class:on={sugOn} onclick={toggleSuggest}><Icon name="wand" size={16} /> Autocompletar</button>{/if}
     </div>
     <div class="tools">
       <button onclick={() => { gotoOpen = true; gotoLine = String(cursorLine); }}><Icon name="list" size={16} /> Ir a línea</button>
@@ -348,6 +506,70 @@
   {/if}
 </div>
 
+<Sheet open={tplOpen} onClose={() => (tplOpen = false)} title="Plantillas" subtitle="Archivos completos que ya funcionan; solo cambia los nombres">
+  <div class="tpl-list">
+    {#each tpls as t (t.id)}
+      <div class="tpl">
+        <div class="tpl-t"><b>{t.title}</b><small>{t.desc}</small><code>{t.folder ? t.folder + "/" : ""}{t.name}</code></div>
+        <div class="tpl-b">
+          {#if text.trim()}<button onclick={() => useTemplate(t, "append")}>Agregar</button>{/if}
+          <button class="go" onclick={() => useTemplate(t, "replace")}>{text.trim() ? "Reemplazar" : "Usar"}</button>
+        </div>
+      </div>
+    {/each}
+  </div>
+</Sheet>
+
+<Sheet open={aiOpen} onClose={() => (aiOpen = false)} title="Asistente" subtitle="Dime qué quieres que haga y te armo el .lua">
+  <textarea class="field area ai-in" bind:value={aiAsk} rows="4" placeholder="Ej. pon un fondo 'stageback' detrás que se mueva lento y que la pantalla parpadee rojo en cada beat"></textarea>
+  <div class="ex">
+    {#each EXAMPLES as e}<button onclick={() => (aiAsk = aiAsk.trim() ? aiAsk.trim() + ". " + e : e)}>{e}</button>{/each}
+  </div>
+  <button class="btn btn-main full" onclick={runAssistant} disabled={!aiAsk.trim()}><Icon name="sparkle" size={17} /> Armar el código</button>
+  {#if aiImages.length}<p class="sheet-hint">Conozco {aiImages.length} imágenes de este mod: escribe su nombre y la uso.</p>{/if}
+  {#if aiOut}
+    <div class="ai-res" transition:slide={{ duration: motion(200) }}>
+      {#each aiOut.understood as u}<p class="ok"><Icon name="check" size={14} /> {u}</p>{/each}
+      {#each aiOut.unknown as u}<p class="warn"><Icon name="alert" size={14} /> No entendí: «{u}»</p>{/each}
+      {#each aiOut.notes as n}<p class="muted">{n}</p>{/each}
+      {#if aiOut.understood.length}
+        <pre class="ai-code">{aiOut.code}</pre>
+        <div class="row2">
+          {#if text.trim()}<button class="btn ghost" onclick={() => useAssistant("append")}>Agregar al final</button>{/if}
+          <button class="btn btn-main" onclick={() => useAssistant("replace")}>{text.trim() ? "Reemplazar todo" : "Usar"}</button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+  <p class="sheet-hint">Funciona sin internet: no es una IA, entiende frases comunes de mods (fondos, destellos, zoom, textos, flechas, vida, sonidos, cámara) y cuándo pasan (al empezar, en cada beat, en el paso 128…).</p>
+</Sheet>
+
+<Sheet open={chkOpen} onClose={() => (chkOpen = false)} title="¿Jala en mi base?">
+  {#if engines.length}
+    <div class="eng-chips">
+      {#each engines as e (e.path)}
+        <button class:on={chkEngine?.path === e.path} onclick={() => { chkEngine = e; runCheck(); }}>{e.name}{e.baseVersion ? " " + e.baseVersion : ""}</button>
+      {/each}
+    </div>
+  {/if}
+  <div class="chk">
+    {#each chkOut as i}
+      <button class="ci {i.level}" onclick={() => goLine(i.line)} disabled={!i.line}>
+        <Icon name={i.level === "ok" ? "check" : "alert"} size={15} />
+        <span>{i.text}{i.line ? ` · línea ${i.line}` : ""}</span>
+      </button>
+    {/each}
+  </div>
+  {#if chkOut.some((i) => i.fix)}
+    <button class="btn btn-main full" onclick={fixAll}><Icon name="wand" size={17} /> Arreglar lo que se puede solo ({chkOut.filter((i) => i.fix).length})</button>
+  {/if}
+  <p class="sheet-hint">Revisa funciones viejas, clases que cambiaron en Psych 1.0, funciones que tu versión no tiene, bloques sin cerrar y si esa base lee este tipo de archivo.</p>
+</Sheet>
+
+{#if previewOn}
+  <LuaPreview code={text} {path} onClose={() => (previewOn = false)} />
+{/if}
+
 <Sheet open={gotoOpen} onClose={() => (gotoOpen = false)} title="Ir a la línea">
   <input class="field" type="number" min="1" max={lines} bind:value={gotoLine} onkeydown={(e) => e.key === "Enter" && doGoto()} />
   <button class="btn btn-main full" onclick={doGoto}>Ir</button>
@@ -362,6 +584,245 @@
 </Sheet>
 
 <style>
+  .sug {
+    display: flex;
+    gap: 6px;
+    padding: 6px 10px;
+    overflow-x: auto;
+    background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+    border-top: 1px solid var(--line);
+    scrollbar-width: none;
+  }
+
+  .sug button {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    max-width: 220px;
+    padding: 6px 10px;
+    border-radius: 11px;
+    text-align: left;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--line);
+    animation: sugIn 0.18s ease;
+  }
+
+  @keyframes sugIn {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+
+  .sug b {
+    font-family: ui-monospace, monospace;
+    font-size: 0.8rem;
+  }
+
+  .sug small {
+    max-width: 200px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--muted);
+    font-size: 0.68rem;
+  }
+
+  .sug .cb b {
+    color: #ffd166;
+  }
+
+  .sug .var b {
+    color: #8be9fd;
+  }
+
+  .sug .key b {
+    color: #b9f18d;
+  }
+
+  .tools.smart button {
+    border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+  }
+
+  .tools.smart .hot {
+    color: #0b0912;
+    background: linear-gradient(120deg, var(--accent), var(--accent-3));
+    border: 0;
+  }
+
+  .tpl-list {
+    display: grid;
+    gap: 8px;
+  }
+
+  .tpl {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px;
+    border-radius: 15px;
+    background: var(--card);
+  }
+
+  .tpl-t {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .tpl-t b {
+    display: block;
+  }
+
+  .tpl-t small {
+    display: block;
+    color: var(--muted);
+    font-size: 0.8rem;
+    line-height: 1.35;
+  }
+
+  .tpl-t code {
+    font-size: 0.72rem;
+    color: var(--accent-3);
+  }
+
+  .tpl-b {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .tpl-b button {
+    padding: 8px 12px;
+    border-radius: 11px;
+    font-weight: 700;
+    font-size: 0.8rem;
+    color: var(--text);
+    background: var(--card-strong);
+  }
+
+  .tpl-b .go {
+    color: #0b0912;
+    background: linear-gradient(120deg, var(--accent), var(--accent-3));
+  }
+
+  .ai-in {
+    margin-bottom: 8px;
+  }
+
+  .ex {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .ex button {
+    padding: 6px 10px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--line);
+  }
+
+  .ai-res {
+    margin-top: 12px;
+  }
+
+  .ai-res p {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    margin: 0 0 6px;
+    font-size: 0.85rem;
+  }
+
+  .ai-res .ok {
+    color: #7ef0b0;
+  }
+
+  .ai-res .warn {
+    color: #ffd166;
+  }
+
+  .ai-res .muted,
+  .sheet-hint {
+    color: var(--muted);
+    font-size: 0.78rem;
+    line-height: 1.45;
+  }
+
+  .ai-code {
+    max-height: 260px;
+    overflow: auto;
+    margin: 8px 0 10px;
+    padding: 10px;
+    border-radius: 12px;
+    background: #0d0b14;
+    font-size: 0.72rem;
+    white-space: pre;
+  }
+
+  .eng-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .eng-chips button {
+    padding: 7px 12px;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--muted);
+    background: var(--card);
+    border: 1px solid var(--line);
+  }
+
+  .eng-chips button.on {
+    color: #0b0912;
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .chk {
+    display: grid;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .ci {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 10px 12px;
+    border-radius: 13px;
+    text-align: left;
+    font-size: 0.85rem;
+    line-height: 1.4;
+    color: var(--text);
+    background: var(--card);
+  }
+
+  .ci.ok {
+    color: #7ef0b0;
+  }
+
+  .ci.warn {
+    color: #ffd166;
+  }
+
+  .ci.bad {
+    color: #ff8fa3;
+  }
+
+  .ci:disabled {
+    opacity: 1;
+  }
+
   .ed {
     position: fixed;
     inset: 0;
