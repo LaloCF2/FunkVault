@@ -232,17 +232,7 @@ if icons.is_dir():
                 shutil.copy(f, dest / f.name)
     print("[patch] íconos copiados")
 
-# 5. libc++_shared.so (lo necesita el soporte .rar, que está en C++).
-import os
-ndk = os.environ.get("NDK_HOME") or os.environ.get("ANDROID_NDK_HOME")
-if ndk:
-    found = sorted(pathlib.Path(ndk).glob("toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"))
-    if found:
-        jni = APP / "src" / "main" / "jniLibs" / "arm64-v8a"
-        jni.mkdir(parents=True, exist_ok=True)
-        shutil.copy(found[0], jni / "libc++_shared.so")
-        print(f"[patch] libc++_shared.so copiado desde {found[0]}")
-    else:
-        print("[patch] aviso: no encontré libc++_shared.so en el NDK")
+# 5. libc++_shared.so ya no se copia: el C++ de .rar va dentro de la librería de la app
+#    (si algo lo llegara a pedir, scripts/check_native.py lo detecta y no deja salir el APK).
 
 print("[patch] listo")
