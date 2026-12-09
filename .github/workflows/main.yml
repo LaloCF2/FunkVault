@@ -123,14 +123,23 @@ jobs:
       # Primero con .rar y los compresores de PNG y de audio; si algo de C no compila, se quita y se intenta de nuevo.
       # UnRAR usa lutimes(), que Android solo trae desde la API 26: se cambia por utimes()
       # (solo afecta la fecha de los accesos directos dentro del .rar).
+      # El C++ de UnRAR va dentro de la librería (c++_static): sin libc++_shared.so aparte.
+      # Después de compilar se revisa que la librería abra en Android (scripts/check_native.py);
+      # si no, se compila sin .rar para que nunca salga un APK que se cierre al abrir.
       - name: Compilar APK (arm64)
         env:
           CXXFLAGS_aarch64_linux_android: "-Dlutimes=utimes"
+          CXXSTDLIB_aarch64_linux_android: "c++_static"
         run: |
           for FEATS in "png,ogg,rar" "png,ogg" "png" "ogg" ""; do
             echo "Probando con: [${FEATS:-ninguna}]"
             if [ -n "$FEATS" ]; then ARGS="--features $FEATS"; else ARGS=""; fi
             if npx tauri android build --apk --target aarch64 $ARGS 2>&1 | tee build.log; test ${PIPESTATUS[0]} -eq 0; then
+              APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+              if ! python3 scripts/check_native.py "$APK" 24; then
+                echo "::warning::Con [${FEATS:-ninguna}] la app se cerraría al abrir; pruebo sin esa función."
+                continue
+              fi
               echo "FEATS_OK=${FEATS:-ninguna}" >> "$GITHUB_ENV"
               case ",$FEATS," in *,rar,*) echo "RAR_SUPPORT=si" >> "$GITHUB_ENV";; *) echo "RAR_SUPPORT=no" >> "$GITHUB_ENV";; esac
               if [ "$FEATS" != "png,ogg,rar" ]; then
@@ -145,6 +154,19 @@ jobs:
           done
           echo "::error::No se pudo compilar el APK."
           exit 1
+
+      # Solo en pruebas: un segundo APK sin .rar, por si el de .rar da problemas en algún celular.
+      - name: APK de prueba sin .rar
+        if: github.event_name == 'push' && env.RAR_SUPPORT == 'si' && !startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        run: |
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          cp "$APK" /tmp/con-rar.apk
+          if npx tauri android build --apk --target aarch64 --features png,ogg > build2.log 2>&1; then
+            APK2=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+            python3 scripts/check_native.py "$APK2" 24 && cp "$APK2" sin-rar-unsigned.apk
+          fi
+          cp /tmp/con-rar.apk "$APK"
 
       - name: Firmar APK
         env:
@@ -173,12 +195,18 @@ jobs:
             --out FunkVault-arm64.apk aligned.apk
           "$BT/apksigner" verify FunkVault-arm64.apk
           ls -lh FunkVault-arm64.apk
+          if [ -f sin-rar-unsigned.apk ]; then
+            "$BT/zipalign" -p -f 4 sin-rar-unsigned.apk aligned2.apk
+            "$BT/apksigner" sign --ks release.jks --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
+              --out FunkVault-arm64-sin-rar.apk aligned2.apk
+          fi
 
       - name: Nombre del APK
         run: |
           VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
           echo "APP_VER=$VER" >> "$GITHUB_ENV"
           cp FunkVault-arm64.apk "FunkVault-v$VER-prueba.apk"
+          [ -f FunkVault-arm64-sin-rar.apk ] && cp FunkVault-arm64-sin-rar.apk "FunkVault-v$VER-prueba-sin-rar.apk" || true
 
       - name: Subir APK de prueba (Artifacts)
         uses: actions/upload-artifact@v6
@@ -186,6 +214,13 @@ jobs:
           name: FunkVault-v${{ env.APP_VER }}-prueba
           path: FunkVault-v${{ env.APP_VER }}-prueba.apk
           if-no-files-found: error
+
+      - name: Subir APK de prueba sin .rar (Artifacts)
+        if: hashFiles('FunkVault-v*-prueba-sin-rar.apk') != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: FunkVault-v${{ env.APP_VER }}-prueba-sin-rar
+          path: FunkVault-v${{ env.APP_VER }}-prueba-sin-rar.apk
 
       - name: Resumen
         run: |
