@@ -15,6 +15,11 @@ const demo = {
       folders: [{ name: "mods", path: "", exists: true, enabled: 4, disabled: 1 }],
     },
     {
+      id: "me.funkin.fnf", name: "Friday Night Funkin' (V-Slice)", kind: "vslice", known: true,
+      path: "/storage/emulated/0/Android/data/me.funkin.fnf/files",
+      folders: [{ name: "mods", path: "", exists: true, enabled: 1, disabled: 0 }],
+    },
+    {
       id: ".CodenameEngine", name: "Codename Engine", kind: "codename", known: true,
       path: "/storage/emulated/0/.CodenameEngine",
       folders: [
@@ -73,11 +78,19 @@ async function demoCall(cmd, args = {}) {
       { name: "script.lua", path: `${at}/script.lua`, dir: false, size: 1200, modified: Date.now(), ext: "lua", count: null },
     ];
   }
+  if (cmd === "analyze_archive")
+    return { supported: true, full_game: false, warnings: [], apks: [], candidates: [{ name: "VS Hex V3", prefix: "", kind: "psych", title: "VS Hex V3", signals: ["Trae pack.json (formato de Psych Engine)"], files: 120, size: 182000000, meta: null }] };
   if (cmd === "fs_zip_list") return [{ name: "BOYFRIEND.png", size: 1200000 }, { name: "BOYFRIEND.xml", size: 80000 }, { name: "informe_optimizacion.txt", size: 900 }];
   if (cmd === "fs_place") return args.dest;
   if (cmd === "fs_read_b64") {
     if (/\.xml$/i.test(args.path || "")) return btoa('<?xml version="1.0"?><TextureAtlas imagePath="BOYFRIEND.png"><SubTexture name="idle0000" x="0" y="0" width="2" height="2"/></TextureAtlas>');
     return "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR42mP8z8Dwn4EIwDiqkL4KAcT9GO0U4BxoAAAAAElFTkSuQmCC";
+  }
+  if (cmd === "fs_read_bytes") {
+    const b = atob(await demoCall("fs_read_b64", args));
+    const u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    return u.buffer;
   }
   if (cmd === "fs_write_b64") {
     window.__fvSaved = [...(window.__fvSaved || []), args.path];
@@ -253,6 +266,22 @@ export const api = {
   fsWriteText: (path, text, backupDir = null) => call("fs_write_text", { path, text, backupDir }),
   fsReadB64: (path, max = null) => call("fs_read_b64", { path, max }),
   fsWriteB64: (path, b64) => call("fs_write_b64", { path, b64 }),
+  /** Bytes tal cual (ArrayBuffer), sin base64: para archivos grandes. */
+  fsReadBytes: (path, max = null) => call("fs_read_bytes", { path, max }),
+  /** Guarda bytes (ArrayBuffer/Uint8Array) sin pasarlos a texto. */
+  fsWriteBytes: async (path, data) => {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (!isTauri) {
+      window.__fvSaved = [...(window.__fvSaved || []), path];
+      return path;
+    }
+    try {
+      return await invoke("fs_write_bytes", bytes, { headers: { "x-path": encodeURIComponent(path) } });
+    } catch (e) {
+      log("error", `fs_write_bytes: ${errorText(e)}`);
+      throw e;
+    }
+  },
   fsMkdir: (path) => call("fs_mkdir", { path }),
   fsRename: (path, newName) => call("fs_rename", { path, newName }),
   fsTransfer: (paths, dest, copy) => call("fs_transfer", { paths, dest, copy }),

@@ -635,7 +635,13 @@ class FunkVaultPlugin(private val activity: Activity) : Plugin(activity) {
             val a = invoke.parseArgs(PathArgs::class.java)
             val file = File(a.path ?: throw Exception("Falta el archivo"))
             val i = Intent(Intent.ACTION_SEND)
-            i.type = if (file.name.lowercase().endsWith(".zip")) "application/zip" else "application/octet-stream"
+            val low = file.name.lowercase()
+            i.type = when {
+                low.endsWith(".zip") -> "application/zip"
+                low.endsWith(".txt") || low.endsWith(".log") -> "text/plain"
+                low.endsWith(".json") -> "application/json"
+                else -> "application/octet-stream"
+            }
             i.putExtra(Intent.EXTRA_STREAM, uriFor(file))
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             val chooser = Intent.createChooser(i, "Compartir ${file.name}")

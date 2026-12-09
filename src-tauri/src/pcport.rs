@@ -192,9 +192,16 @@ pub fn scan_entries(entries: &[Entry], fallback_title: &str) -> PcScan {
                 has_songs = true;
             }
         }
+        // Un mod de verdad dentro de mods/<nombre>/: trae pack.json/_polymod_meta.json
+        // o carpetas de mod con archivos (no cuentan carpetas vacías ni de ejemplo).
         let parts: Vec<&str> = rel.split('/').collect();
-        if parts.len() > 3 && parts[0].eq_ignore_ascii_case("mods") && !is_mod_dir(parts[1]) {
-            mods_inside.insert(parts[1].to_string());
+        if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("mods") && !is_mod_dir(parts[1]) {
+            let inner = parts[2].to_lowercase();
+            let marker = parts.len() == 3 && (inner == "pack.json" || inner == "_polymod_meta.json");
+            let folder = parts.len() > 3 && is_mod_dir(parts[2]);
+            if marker || folder {
+                mods_inside.insert(parts[1].to_string());
+            }
         }
     }
     let title = root.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(fallback_title).to_string();

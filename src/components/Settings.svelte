@@ -149,6 +149,7 @@
       </div>
     {/if}
     <Toggle icon="alert" label="Confirmar antes de borrar" hint={s.useTrash ? "Con papelera no hace falta: tienes «Deshacer»" : "Pregunta antes de borrar para siempre"} checked={s.confirmDelete} onChange={(v) => setSetting("confirmDelete", v)} />
+    <Toggle icon="download" label="Preguntar dónde instalar al terminar una descarga" hint="Cuando se acaba de bajar un mod, te pregunta en qué base extraerlo (o «Ahora no»)" checked={s.askInstall} onChange={(v) => setSetting("askInstall", v)} />
     <Toggle icon="shield" label="Revisar el mod al instalar" hint="Busca archivos dañados y errores simples en JSON y scripts; te deja arreglarlos" checked={s.checkAfterInstall} onChange={(v) => setSetting("checkAfterInstall", v)} />
     <Toggle icon="puzzle" label="Bloquear motores no compatibles" hint="Si el porter marcó para qué motores es el mod, no deja activarlo ni moverlo a otro (siempre queda en el Registro)" checked={s.blockIncompatible} onChange={(v) => setSetting("blockIncompatible", v)} />
   </div>

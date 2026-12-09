@@ -133,6 +133,26 @@ pub fn analyze(
         true
     });
 
+    // 2b. Juego completo (PC): la carpeta del juego no es un mod. De ahí solo sirven
+    //     los mods que trae en mods/<nombre>/ (o addons/); lo demás es del motor.
+    if full_game {
+        let roots = game_roots(&files);
+        raw.retain(|p| {
+            let pl = p.to_lowercase();
+            for r in &roots {
+                let rl = r.to_lowercase();
+                // La raíz del juego o una carpeta que la contiene.
+                if rl.starts_with(&pl) {
+                    return false;
+                }
+                if let Some(rest) = pl.strip_prefix(&rl) {
+                    return rest.starts_with("mods/") || rest.starts_with("addons/");
+                }
+            }
+            true
+        });
+    }
+
     // 3. Nos quedamos con los más externos (un mod no está dentro de otro).
     let mut cands: Vec<String> = raw
         .iter()
@@ -166,6 +186,31 @@ pub fn analyze(
     (result, full_game, warnings)
 }
 
+/// Carpetas donde está el juego (junto al .exe, lime.ndll o manifest/default.json).
+pub fn game_roots(files: &[(String, u64)]) -> Vec<String> {
+    let parent = |n: &str| match n.rfind('/') {
+        Some(i) => n[..=i].to_string(),
+        None => String::new(),
+    };
+    let mut roots: Vec<String> = Vec::new();
+    for (n, _) in files {
+        let l = n.to_lowercase();
+        let r = if l.ends_with(".exe") || l.ends_with("lime.ndll") {
+            parent(n)
+        } else if let Some(i) = l.find("manifest/default.json") {
+            n[..i].to_string()
+        } else {
+            continue;
+        };
+        // Solo cuenta si a su lado hay assets/ o mods/ (si no, es un .exe suelto).
+        let has = files.iter().any(|(m, _)| m.starts_with(&format!("{r}assets/")) || m.starts_with(&format!("{r}mods/")));
+        if has && !roots.contains(&r) {
+            roots.push(r);
+        }
+    }
+    roots
+}
+
 fn describe(
     prefix: &str,
     files: &[(String, u64)],
@@ -185,6 +230,7 @@ fn describe(
     let mut xml_chars = 0usize;
     let mut has_pack = false;
     let mut polymod = false;
+    let mut vs = 0usize; // señales de V-Slice sin _polymod_meta.json
     let mut charts: Vec<String> = Vec::new();
 
     for (rel, size) in &inside {
@@ -199,6 +245,12 @@ fn describe(
         }
         if l.ends_with(".lua") {
             lua += 1;
+        }
+        if l.ends_with(".hxc") {
+            vs += 1;
+        }
+        if l.starts_with("data/songs/") && (l.ends_with("-metadata.json") || l.ends_with("-chart.json")) {
+            vs += 2;
         }
         if l.ends_with(".hx") || l.ends_with(".hscript") || l.ends_with(".hxs") {
             hx += 1;
@@ -275,7 +327,10 @@ fn describe(
         signals.push("Charts en formato antiguo (Psych 0.6/0.7)".to_string());
     }
 
-    let kind = if polymod {
+    if !polymod && vs >= 2 && vs > psych {
+        signals.push("Parece de V-Slice (scripts .hxc o charts -chart.json) pero no trae _polymod_meta.json".to_string());
+    }
+    let kind = if polymod || (vs >= 2 && vs > psych) {
         "vslice"
     } else if codename >= 2 && codename > psych {
         "codename"
@@ -331,4 +386,46 @@ pub fn relative_target(name: &str, prefix: &str) -> Option<Vec<String>> {
         return None;
     }
     Some(parts)
+}
+
+#[cfg(test)]
+mod pc_tests {
+    use super::*;
+
+    fn e(n: &str) -> Entry {
+        Entry { name: n.to_string(), size: 10, is_dir: false }
+    }
+
+    #[test]
+    fn full_game_uses_mods_folder() {
+        let entries = vec![
+            e("VS Tricky/Tricky.exe"),
+            e("VS Tricky/lime.ndll"),
+            e("VS Tricky/assets/images/menu.png"),
+            e("VS Tricky/assets/data/tutorial/tutorial.json"),
+            e("VS Tricky/fonts/vcr.ttf"),
+            e("VS Tricky/mods/readme.txt"),
+            e("VS Tricky/mods/Tricky Mod/pack.json"),
+            e("VS Tricky/mods/Tricky Mod/songs/madness/Inst.ogg"),
+            e("VS Tricky/mods/Tricky Mod/data/madness/madness.json"),
+        ];
+        let (c, full, _) = analyze(&entries, "VS Tricky", &mut |_| None);
+        assert!(full);
+        let prefixes: Vec<&str> = c.iter().map(|x| x.prefix.as_str()).collect();
+        assert_eq!(prefixes, vec!["VS Tricky/mods/Tricky Mod/"]);
+    }
+
+    #[test]
+    fn full_game_without_mods_has_no_root_candidate() {
+        let entries = vec![
+            e("Game/Funkin.exe"),
+            e("Game/assets/images/menu.png"),
+            e("Game/assets/songs/x/Inst.ogg"),
+            e("Game/videos/intro.mp4"),
+        ];
+        let (c, full, _) = analyze(&entries, "Game", &mut |_| None);
+        assert!(full);
+        // Solo queda el respaldo de "instalar todo como carpeta"; lo normal es convertir desde assets/.
+        assert!(c.len() <= 1 && c.iter().all(|x| !x.prefix.contains("assets/")), "{:?}", c.iter().map(|x| &x.prefix).collect::<Vec<_>>());
+    }
 }

@@ -707,6 +707,14 @@ class DownloadService : Service() {
     private fun rangeStart(c: HttpURLConnection): Long? =
         (c.getHeaderField("Content-Range") ?: "").substringAfter("bytes ", "").substringBefore('-').trim().toLongOrNull()
 
+    /** Hasta cuántas conexiones puede subir la rampa (solo si es la única descarga activa). */
+    private fun maxConns(total: Long): Int = when {
+        total >= 150L * 1048576 -> 16
+        total >= 48L * 1048576 -> 12
+        total >= 12L * 1048576 -> 8
+        else -> connCount(total)
+    }
+
     /** Cuántas conexiones usar según el tamaño. */
     private fun connCount(total: Long): Int {
         val n = when {
@@ -1044,6 +1052,12 @@ class DownloadService : Service() {
         var mark = System.currentTimeMillis()
         var markDone = live.get()
         job.done = markDone
+        // Rampa: si sumar una conexión sube la velocidad, se suma otra; cuando ya no gana, se queda así.
+        val maxConns = maxConns(job.total)
+        var started = n
+        var plateau = maxConns <= n
+        var lastAdd = mark + 3000
+        var speedAtAdd = 0L
         while (threads.any { it.isAlive }) {
             try { Thread.sleep(300) } catch (i: InterruptedException) { }
             val now = System.currentTimeMillis()
@@ -1055,6 +1069,23 @@ class DownloadService : Service() {
                 mark = now
                 markDone = job.done
                 updateProgress(job)
+            }
+            if (!plateau && now - lastAdd >= 2500 && failure.get() == null) {
+                lastAdd = now
+                val left = job.total - job.done
+                val healthy = refused.get() == 0 && expired.get() == 0 && active.get() >= started
+                if (!healthy || left < 8L * 1048576 || started >= maxConns || running.get() > 1) {
+                    plateau = true
+                } else if (speedAtAdd == 0L || job.speed > speedAtAdd + speedAtAdd / 10) {
+                    speedAtAdd = job.speed
+                    active.incrementAndGet()
+                    val t = Thread { runWorker(null, null) }
+                    threads.add(t)
+                    t.start()
+                    started++
+                } else {
+                    plateau = true
+                }
             }
             if (now - lastSave > 2000) {
                 lastSave = now
@@ -1102,8 +1133,8 @@ class DownloadService : Service() {
             }
             RandomAccessFile(part, "rw").use { raf ->
                 c.inputStream.use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    val acc = ByteArray(512 * 1024)
+                    val buf = ByteArray(128 * 1024)
+                    val acc = ByteArray(1024 * 1024)
                     var accLen = 0
                     fun flush() {
                         if (accLen == 0) return

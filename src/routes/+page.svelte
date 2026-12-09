@@ -9,6 +9,7 @@
   import EngineCard from "../components/EngineCard.svelte";
   import EngineLook from "../components/EngineLook.svelte";
   import DataAsk from "../components/DataAsk.svelte";
+  import InstallAsk from "../components/InstallAsk.svelte";
   import EngineDetail from "../components/EngineDetail.svelte";
   import BottomNav from "../components/BottomNav.svelte";
   import Explore from "../components/Explore.svelte";
@@ -627,6 +628,7 @@
 {/if}
 
 <DataAsk />
+{#if !job.active}<InstallAsk />{/if}
 
 <EngineLook engine={lookEngine} open={Boolean(lookEngine)} onClose={() => (lookEngine = null)} />
 

@@ -22,6 +22,16 @@ export function checkCompat(modKind, engineKind, baseVersion = "") {
     return { level: "unknown", text: "No sé qué base es esta carpeta; revisa que sea la correcta." };
   }
 
+  // V-Slice (el juego base) solo carga mods de Polymod (_polymod_meta.json).
+  // Los de Psych, P-Slice y derivados usan pack.json y no los lee.
+  if (engineKind === "vslice") {
+    if (modKind === "vslice") return ok("Compatible: es un mod de V-Slice (Polymod).");
+    if (modKind === "psych" || modKind === "psych1")
+      return bad("Es un mod de Psych (pack.json). V-Slice solo lee mods de Polymod (_polymod_meta.json).");
+    if (modKind === "codename") return bad("Es un mod de Codename Engine; V-Slice no lo puede leer.");
+    return { level: "unknown", text: "No trae _polymod_meta.json: V-Slice probablemente no lo cargue." };
+  }
+
   switch (modKind) {
     case "psych":
       if (engineKind === "codename") return bad("Es un mod de Psych; Codename no lee scripts .lua ni charts de Psych.");

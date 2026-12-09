@@ -16,6 +16,18 @@ import * as saf from "./saf.js";
   done      terminado
   error     algo falló
 */
+// Base elegida antes de abrir la instalación (p. ej. desde «¿Lo instalo?» al terminar una descarga).
+let preferred = null;
+export function preferEngine(path) {
+  preferred = path;
+}
+/** Se lee una vez: la siguiente instalación vuelve a elegir sola. */
+export function takePreferredEngine() {
+  const p = preferred;
+  preferred = null;
+  return p;
+}
+
 export const job = $state({
   active: false,
   id: "",
@@ -333,6 +345,7 @@ export function cancel() {
 }
 
 export function close() {
+  preferred = null;
   job.active = false;
   job.stage = "";
 }

@@ -6,7 +6,7 @@
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { api, errorText } from "../lib/api.js";
-  import { toast } from "../lib/store.svelte.js";
+  import { toast, dirs, app } from "../lib/store.svelte.js";
 
   let { visible = false } = $props();
 
@@ -61,6 +61,34 @@
     toast(ok ? "Registro copiado" : "No se pudo copiar", ok ? "ok" : "error");
   }
 
+  // Guarda el registro en un .txt (FunkVault/Registros) y abre «Compartir» para mandarlo.
+  let sharing = $state(false);
+  async function share() {
+    if (sharing) return;
+    sharing = true;
+    try {
+      if (!entries.length) await refresh();
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+      const head = [
+        `FunkVault ${version || ""}`.trim(),
+        `Fecha: ${d.toLocaleString("es-MX")}`,
+        `Pantalla: ${screen.width}×${screen.height} · ${navigator.userAgent.match(/Android [\d.]+/)?.[0] || "Android"}`,
+        `Bases: ${app.engines.map((e) => `${e.name} (${e.kind})`).join(", ") || "ninguna"}`,
+        `Errores: ${errorCount} de ${entries.length} líneas`,
+        "",
+      ].join("\n");
+      const path = `${dirs().base}/Registros/registro_${stamp}.txt`;
+      await api.fsWriteText(path, head + asText());
+      await api.native("shareFile", { path });
+      toast("Registro guardado en FunkVault/Registros");
+    } catch (e) {
+      toast("No se pudo compartir: " + errorText(e), "error");
+    }
+    sharing = false;
+  }
+
   $effect(() => {
     if (visible) untrack(() => refresh());
   });
@@ -87,6 +115,7 @@
     </button>
     <button onclick={refresh}>{#if loading}<Loader size={5} />{:else}Actualizar{/if}</button>
     <button onclick={copy}>Copiar</button>
+    <button onclick={share}>{#if sharing}<Loader size={5} />{:else}Compartir{/if}</button>
     <button class="danger" onclick={clearAll}>Borrar</button>
   </div>
 

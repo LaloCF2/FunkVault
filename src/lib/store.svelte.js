@@ -9,6 +9,8 @@ export const SETTINGS_DEFAULTS = {
   openAfterInstall: false,
   confirmDelete: true,
   checkAfterInstall: true,
+  // Al terminar una descarga de mod, preguntar en qué base instalarlo
+  askInstall: true,
   blockIncompatible: false,
   // Explorar
   showPorts: true,

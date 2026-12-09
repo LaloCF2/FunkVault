@@ -30,7 +30,8 @@
     "Soporte para .rar",
     "Rayitas para ordenar mods en el FNF oficial",
     "Avisos cuando tus mods de GameBanana se actualizan",
-    "Historial de descargas",
+    "Al terminar una descarga te pregunta en qué base instalarla",
+    "Respaldo de tus ajustes y compartir el registro",
   ];
 
   $effect(() => onBack(() => (step > 0 ? go(step - 1) : true)));

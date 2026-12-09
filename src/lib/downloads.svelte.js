@@ -6,8 +6,11 @@ import { profile } from "./gamebanana.js";
 import { openLayer } from "./nav.js";
 import { shareId } from "./lalocf.js";
 import { rememberJob, jobFinished } from "./origins.js";
+import { preferEngine } from "./importer.svelte.js";
 
 export const dl = $state({
+  // Descargas de mods terminadas que esperan respuesta: «¿Lo instalo en una base?»
+  ask: [],
   jobs: [],
   history: load("dlHistory", []),
   library: [],
@@ -58,6 +61,19 @@ export function totalProgress() {
   return total ? done / total : null;
 }
 
+const MOD_ARCHIVE = /\.(zip|7z|rar)$/i;
+
+/** Respuesta a «¿Lo instalo?»: con base = abre la instalación con esa base elegida; sin base = ahora no. */
+export function answerAsk(item, enginePath = null) {
+  dl.ask = dl.ask.filter((a) => a.id !== item.id);
+  if (!enginePath) {
+    toast(`Queda en Descargas: ${item.title}`, "ok", { label: "Instalar", run: () => openFromLibrary(item.path, item.name) });
+    return;
+  }
+  preferEngine(enginePath);
+  openFromLibrary(item.path, item.name);
+}
+
 export async function refreshJobs() {
   if (!isTauri) return;
   clearTimeout(timer);
@@ -76,7 +92,11 @@ export async function refreshJobs() {
         jobFinished(j.id, j.path);
         addHistory(j);
         log("info", `Descarga terminada: ${j.name}`);
-        toast(`Descarga lista: ${j.title}`, "ok", { label: "Instalar", run: () => openFromLibrary(j.path, j.name) });
+        if (app.settings.askInstall && MOD_ARCHIVE.test(j.name || j.path || "")) {
+          if (!dl.ask.some((a) => a.id === j.id)) dl.ask = [...dl.ask, { id: j.id, title: j.title, name: j.name, path: j.path }];
+        } else {
+          toast(`Descarga lista: ${j.title}`, "ok", { label: "Instalar", run: () => openFromLibrary(j.path, j.name) });
+        }
       } else if (j.status === "error") {
         log("error", `Descarga falló (${j.title}): ${j.error}`);
         toast(`Falló: ${j.title}`, "error");

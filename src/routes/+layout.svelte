@@ -346,37 +346,38 @@
     background: radial-gradient(120% 70% at 50% -10%, var(--bg-top, #1d1233) 0%, var(--bg) 60%);
   }
 
+  /* Manchas de luz: degradado suave en vez de blur (se ve igual y cuesta mucho menos dibujarlo). */
   .spot {
     position: absolute;
     width: 80vmax;
     height: 80vmax;
     border-radius: 50%;
-    filter: blur(80px);
-    opacity: calc(0.22 * var(--spot-o, 1));
+    opacity: calc(0.3 * var(--spot-o, 1));
+    background: radial-gradient(circle closest-side, var(--sc) 0%, color-mix(in srgb, var(--sc) 45%, transparent) 45%, transparent 100%);
     will-change: transform;
   }
 
   .s1 {
-    background: #7c3aed;
+    --sc: #7c3aed;
     top: -45vmax;
     left: -35vmax;
     animation: sway 20s ease-in-out infinite alternate;
   }
 
   .s2 {
-    background: #db2777;
+    --sc: #db2777;
     bottom: -50vmax;
     right: -40vmax;
     animation: sway 26s ease-in-out infinite alternate-reverse;
   }
 
   .s3 {
-    background: #0891b2;
+    --sc: #0891b2;
     top: 35vh;
     left: 45vw;
     width: 50vmax;
     height: 50vmax;
-    opacity: calc(0.12 * var(--spot-o, 1));
+    opacity: calc(0.16 * var(--spot-o, 1));
     animation: sway 30s ease-in-out infinite alternate;
   }
 
@@ -389,8 +390,8 @@
   .arrow {
     position: absolute;
     fill: var(--c);
-    opacity: 0.09;
-    filter: drop-shadow(0 0 12px var(--c));
+    opacity: 0.1;
+    will-change: transform;
     transform: rotate(var(--r));
     animation: bob var(--dur) ease-in-out infinite;
     animation-delay: var(--delay);
@@ -439,6 +440,8 @@
   /* Mientras deslizas, el fondo se queda quieto (así el scroll va más fluido). */
   :global(html.scrolling) .spot,
   :global(html.scrolling) .arrow,
+  :global(html.layer-open) .spot,
+  :global(html.layer-open) .arrow,
   :global(html.scrolling .btn-main::after) {
     animation-play-state: paused;
   }

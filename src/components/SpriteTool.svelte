@@ -68,13 +68,34 @@
   // ---------- Pasar archivos a la página ----------
   const MIME = { png: "image/png", xml: "text/xml", json: "application/json", ogg: "audio/ogg", zip: "application/zip", astc: "application/octet-stream" };
 
+  // Imágenes más grandes que esto ya no caben bien en la memoria del navegador del celular.
+  const BIG_PX = 4096 * 4096;
+
+  /** Medidas de un PNG leyendo su encabezado (sin dibujarlo). */
+  function pngSize(buf) {
+    try {
+      const v = new DataView(buf);
+      if (buf.byteLength < 24 || v.getUint32(0) !== 0x89504e47) return null;
+      return { w: v.getUint32(16), h: v.getUint32(20) };
+    } catch {
+      return null;
+    }
+  }
+
   async function fileFor(w, f) {
-    const b64 = await api.fsReadB64(f.path, 60_000_000);
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    // Los bytes llegan tal cual (sin base64): con un PNG de 10 MB son ~10 MB en memoria y no ~50.
+    let buf = await api.fsReadBytes(f.path, 200_000_000);
+    if (!(buf instanceof ArrayBuffer)) buf = new Uint8Array(buf).buffer;
+    if (f.ext === "png") {
+      const s = pngSize(buf);
+      if (s && s.w * s.h > BIG_PX)
+        toast(
+          `${f.name} mide ${s.w} × ${s.h}: es muy grande para el navegador del celular. Si se queda cargando o sale de 1 color, bájale tamaño o pártela.`,
+          "error"
+        );
+    }
     // El File se crea con las clases de la página (si no, algunas revisiones fallan).
-    return new w.File([bytes], f.name, { type: MIME[f.ext] || "application/octet-stream" });
+    return new w.File([buf], f.name, { type: MIME[f.ext] || "application/octet-stream" });
   }
 
   /** Qué herramienta es la página que se acaba de abrir en el marco. */
@@ -135,21 +156,13 @@
   }
 
   // ---------- Atrapar lo que la página descarga ----------
-  function toB64(buf) {
-    const bytes = new Uint8Array(buf);
-    let s = "";
-    const step = 0x8000;
-    for (let i = 0; i < bytes.length; i += step) s += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
-    return btoa(s);
-  }
-
   async function capture(w, href, name, blob) {
     try {
       const b = blob || (await (await w.fetch(href)).blob());
       const buf = await b.arrayBuffer();
       const clean = String(name || "resultado").replace(/[\\/:*?"<>|]/g, "_");
       const path = `${dirs().toEdit}/Resultados/${clean}`;
-      await api.fsWriteB64(path, toB64(buf));
+      await api.fsWriteBytes(path, buf);
       const r = { name: clean, path, size: buf.byteLength, zip: /\.zip$/i.test(clean), done: false };
       results = [r, ...results.filter((x) => x.path !== path)];
       haptic("confirm");
@@ -179,6 +192,12 @@
       const u = create(obj);
       if (obj && typeof obj.size === "number") blobs.set(u, obj);
       return u;
+    };
+    // Lo que la página suelta también se suelta aquí (si no, cada imagen se queda en memoria).
+    const revoke = w.URL.revokeObjectURL.bind(w.URL);
+    w.URL.revokeObjectURL = (u) => {
+      blobs.delete(u);
+      return revoke(u);
     };
     const click = w.HTMLAnchorElement.prototype.click;
     w.HTMLAnchorElement.prototype.click = function () {

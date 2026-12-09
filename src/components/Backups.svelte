@@ -15,11 +15,15 @@
   let restoreInfo = $state(null);
   let restoreTo = $state("");
   let confirmDel = $state(null);
+  let cfgList = $state([]);
+  let cfgRestore = $state(null);
 
   async function refresh() {
     loading = true;
     try {
-      list = ((await api.listDownloads(dirs().backups)) || []).filter((f) => f.kind === "zip");
+      const all = (await api.listDownloads(dirs().backups)) || [];
+      list = all.filter((f) => f.kind === "zip");
+      cfgList = all.filter((f) => /^FunkVault-ajustes.*\.json$/i.test(f.name)).sort((a, b) => b.modified - a.modified);
     } catch (e) {
       toast(errorText(e), "error");
     }
@@ -81,6 +85,61 @@
     working = null;
   }
 
+  // ---------- Ajustes de FunkVault (colores, bases, favoritos, historial…) ----------
+  const KEY = "funkvault.";
+  // Lo que es de este celular o se vuelve a pedir solo no se respalda.
+  const SKIP = /^(notifAsked|soloTest)$/;
+
+  function stampNow() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
+  }
+
+  async function saveSettings(quiet = false) {
+    const data = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k?.startsWith(KEY) || SKIP.test(k.slice(KEY.length))) continue;
+      data[k.slice(KEY.length)] = localStorage.getItem(k);
+    }
+    const out = { app: "FunkVault", kind: "ajustes", version: 1, at: Date.now(), engines: app.engines.map((e) => e.path), data };
+    const path = `${dirs().backups}/FunkVault-ajustes_${stampNow()}.json`;
+    try {
+      await api.fsWriteText(path, JSON.stringify(out));
+      if (!quiet) toast("Ajustes guardados");
+      refresh();
+      return true;
+    } catch (e) {
+      toast(errorText(e), "error");
+      return false;
+    }
+  }
+
+  async function applySettings() {
+    const item = cfgRestore;
+    cfgRestore = null;
+    try {
+      const out = JSON.parse(await api.fsReadText(item.path));
+      if (out?.app !== "FunkVault" || typeof out.data !== "object") throw new Error("Ese archivo no es un respaldo de ajustes de FunkVault");
+      for (const [k, v] of Object.entries(out.data)) {
+        if (typeof v === "string" && !SKIP.test(k)) localStorage.setItem(KEY + k, v);
+      }
+      toast("Ajustes restaurados: reiniciando…");
+      setTimeout(() => location.reload(), 900);
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  }
+
+  // Todo de una: ajustes + un .zip por cada base.
+  async function backupAll() {
+    if (working) return;
+    if (!(await saveSettings(true))) return;
+    for (const engine of app.engines) await backup(engine);
+    toast("Respaldo completo listo");
+  }
+
   async function share(item) {
     try {
       await api.native("shareFile", { path: item.path });
@@ -95,6 +154,7 @@
     try {
       await api.deleteDownload(item.path);
       list = list.filter((x) => x !== item);
+      cfgList = cfgList.filter((x) => x !== item);
       toast("Respaldo borrado");
     } catch (e) {
       toast(errorText(e), "error");
@@ -111,7 +171,7 @@
 </script>
 
 <Panel {onClose} title="Respaldos" subtitle="FunkVault/Respaldos">
-  <p class="intro">Guarda todos los mods de un motor (con su modsList.txt) en un .zip. Sirve si cambias de móvil o algo se daña.</p>
+  <p class="intro">Guarda tus ajustes y los mods de cada motor (con su modsList.txt) en un .zip. Sirve si cambias de móvil o algo se daña.</p>
 
   {#if working}
     <div class="working">
@@ -121,6 +181,35 @@
         <small>{working.total ? `${working.done} de ${working.total} archivos` : "Preparando…"}</small>
         <div class="bar"><span style="width:{working.total ? (working.done / working.total) * 100 : 4}%"></span></div>
       </div>
+    </div>
+  {/if}
+
+  <h3>Ajustes de FunkVault</h3>
+  <div class="cfg rise">
+    <span class="f-ico"><Icon name="settings" size={20} /></span>
+    <span class="e-info">
+      <b>Colores, bases, favoritos e historial</b>
+      <small>Un archivo chiquito (.json). No incluye los mods.</small>
+    </span>
+    <button class="go" onclick={() => saveSettings()} disabled={Boolean(working)}><Icon name="save" size={18} /> Guardar</button>
+  </div>
+  {#if app.engines.length}
+    <button class="all" onclick={backupAll} disabled={Boolean(working)}><Icon name="shield" size={18} /> Respaldar todo (ajustes + todas las bases)</button>
+  {/if}
+  {#if cfgList.length}
+    <div class="files">
+      {#each cfgList.slice(0, 5) as item (item.path)}
+        <div class="file">
+          <span class="f-ico"><Icon name="settings" size={20} /></span>
+          <span class="f-info">
+            <b>Ajustes</b>
+            <small>{formatBytes(item.size)} · {dateOf(item.modified)}</small>
+          </span>
+          <button class="mini" onclick={() => (cfgRestore = item)} aria-label="Restaurar"><Icon name="restore" size={18} /></button>
+          <button class="mini" onclick={() => share(item)} aria-label="Compartir"><Icon name="share" size={18} /></button>
+          <button class="mini danger" onclick={() => (confirmDel = item)} aria-label="Borrar"><Icon name="trash" size={18} /></button>
+        </div>
+      {/each}
     </div>
   {/if}
 
@@ -180,6 +269,14 @@
     </div>
     <button class="btn-main full" disabled={!restoreTo} onclick={doRestore}>Restaurar</button>
   {/if}
+</Sheet>
+
+<Sheet open={Boolean(cfgRestore)} onClose={() => (cfgRestore = null)} title="¿Restaurar estos ajustes?">
+  <p class="sub">Se reemplazan tus ajustes de ahora (colores, bases agregadas, favoritos, historial). Los mods no se tocan. La app se reinicia sola.</p>
+  <div class="row">
+    <button class="ghost" onclick={() => (cfgRestore = null)}>Cancelar</button>
+    <button class="del ok" onclick={applySettings}>Restaurar</button>
+  </div>
 </Sheet>
 
 <Sheet open={Boolean(confirmDel)} onClose={() => (confirmDel = null)} title="¿Borrar este respaldo?">
@@ -261,6 +358,45 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .cfg {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 10px 10px 12px;
+    border-radius: 16px;
+    background: linear-gradient(120deg, rgba(74, 222, 128, 0.08), var(--card));
+    border: 1px solid var(--line);
+  }
+
+  .all {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    margin: 8px 0;
+    padding: 12px;
+    border-radius: 16px;
+    font-weight: 800;
+    color: var(--text);
+    background: var(--card-strong);
+    border: 1px solid var(--line);
+    transition: transform 0.15s ease;
+  }
+
+  .all:active {
+    transform: scale(0.98);
+  }
+
+  .all:disabled {
+    opacity: 0.4;
+  }
+
+  .del.ok {
+    color: #0b0912;
+    background: linear-gradient(120deg, var(--ok), var(--accent-3));
   }
 
   .eng,

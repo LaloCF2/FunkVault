@@ -6,13 +6,20 @@
 const stack = [];
 let fallback = () => false;
 
+// Con algo abierto encima, el fondo animado se pausa (menos trabajo para el celular).
+function markLayers() {
+  if (typeof document !== "undefined") document.documentElement.classList.toggle("layer-open", stack.length > 0);
+}
+
 /** Registra un cierre. Devuelve la función para quitarlo (úsala como limpieza de $effect). */
 export function onBack(close) {
   const entry = { close };
   stack.push(entry);
+  markLayers();
   return () => {
     const i = stack.lastIndexOf(entry);
     if (i >= 0) stack.splice(i, 1);
+    markLayers();
   };
 }
 

@@ -105,6 +105,8 @@ pub fn run() {
             files::fs_write_text,
             files::fs_read_b64,
             files::fs_write_b64,
+            files::fs_read_bytes,
+            files::fs_write_bytes,
             files::fs_mkdir,
             files::fs_rename,
             files::fs_transfer,

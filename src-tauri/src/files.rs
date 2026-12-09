@@ -176,6 +176,54 @@ pub async fn fs_read_b64(path: String, max: Option<u64>) -> Result<String, Strin
     .map_err(|e| format!("Error interno: {e}"))?
 }
 
+/// Igual que fs_read_b64 pero devuelve los bytes tal cual (ArrayBuffer en JS):
+/// sin base64 ni JSON, usa ~4 veces menos memoria con imágenes grandes.
+#[tauri::command]
+pub async fn fs_read_bytes(path: String, max: Option<u64>) -> Result<tauri::ipc::Response, String> {
+    let p = check(&path)?;
+    let max = max.unwrap_or(200_000_000);
+    tauri::async_runtime::spawn_blocking(move || {
+        let meta = fs::metadata(&p).map_err(|e| format!("No se pudo leer: {e}"))?;
+        if meta.len() > max {
+            return Err(format!("El archivo pesa más de {} MB", max / 1_000_000));
+        }
+        let bytes = fs::read(&p).map_err(|e| format!("No se pudo leer: {e}"))?;
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(|e| format!("Error interno: {e}"))?
+}
+
+/// Guarda bytes crudos. La ruta va en el encabezado `x-path` (codificada con encodeURIComponent).
+#[tauri::command]
+pub async fn fs_write_bytes(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let raw = request
+        .headers()
+        .get("x-path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("Falta la ruta")?;
+    let path = util::url_decode(raw);
+    let p = check_mut(&path)?;
+    let data = match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => b.clone(),
+        _ => return Err("Datos no válidos".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp = p.with_file_name(format!(".{}.fvtmp", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+        fs::write(&tmp, &data).map_err(|e| format!("No se pudo guardar: {e}"))?;
+        fs::rename(&tmp, &p).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("No se pudo guardar: {e}")
+        })?;
+        Ok(p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Error interno: {e}"))?
+}
+
 #[tauri::command]
 pub async fn fs_write_b64(path: String, b64: String) -> Result<String, String> {
     let p = check_mut(&path)?;

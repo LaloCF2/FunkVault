@@ -2,7 +2,7 @@
   import Loader from "./Loader.svelte";
   import { untrack } from "svelte";
   import { fly, fade, slide, scale } from "svelte/transition";
-  import { job, install, cancel, close, installApkFromArchive, convertPc, repairInstalled } from "../lib/importer.svelte.js";
+  import { job, install, cancel, close, installApkFromArchive, convertPc, repairInstalled, takePreferredEngine } from "../lib/importer.svelte.js";
   import { metaCompat } from "../lib/compat.js";
   import { makePackIcon } from "../lib/packicon.js";
   import { log, errorText } from "../lib/api.js";
@@ -127,6 +127,12 @@
   function chooseDefaultEngine() {
     loadApps();
     if (!app.engines.length) return;
+    const wanted = takePreferredEngine();
+    if (wanted && app.engines.some((e) => e.path === wanted)) {
+      enginePath = wanted;
+      folder = "mods";
+      return;
+    }
     const first = picks[0];
     if (!first) {
       enginePath = app.engines[0].path;
