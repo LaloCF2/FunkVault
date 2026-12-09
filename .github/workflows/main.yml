@@ -5,7 +5,7 @@ name: Compilar APK
 # o sube una etiqueta "v<versión>" (por ejemplo v0.6.0).
 on:
   push:
-    branches: [main, trabajo]
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
